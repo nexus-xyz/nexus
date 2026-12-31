@@ -379,7 +379,16 @@ export const browser: Checks = {
     const refused = agent.tool(SESSION, 'browser_read')
     await page.locator('body[data-pressed=yes]').waitFor()
     await pause(300)
-    assert.ok(await page.getByRole('region', { name: 'The agent wants to use the browser' }).isVisible(), 'a press as the card came up allowed it')
+    const card = page.getByRole('region', { name: 'The agent wants to use the browser' })
+    assert.ok(await card.isVisible(), 'a press as the card came up allowed it')
+    assert.ok(await card.evaluate((el) => {
+      const sample = document.createElement('span')
+      sample.className = 'shadow-asks'
+      document.body.append(sample)
+      const expected = getComputedStyle(sample).boxShadow
+      sample.remove()
+      return expected !== 'none' && getComputedStyle(el).boxShadow === expected
+    }), 'The browser uses the session approval shadow')
     assert.equal(await page.getByRole('group', { name: /browser_read/ }).count(), 0)
     await no(page)
     assert.match(String((await refused).error), /declined browser access/)

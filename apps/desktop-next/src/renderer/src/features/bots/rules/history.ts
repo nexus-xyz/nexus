@@ -1,5 +1,5 @@
 import type { CardSession, Run, RunPage } from '@shared/rest/bots'
-import { dollarsOf } from '@/lib/format'
+import { dollarsOf, timeOfDay, timeWithSeconds } from '@/lib/format'
 import { hoursMinutes, notStarted } from './runs'
 import { eventTitle, sourceName } from './turns'
 
@@ -67,14 +67,13 @@ const MARKS: Record<Run['status'], [RunMark, string]> = {
 }
 export const markOf = ({ status }: Run) => MARKS[status]
 
-const two = (value: number) => String(value).padStart(2, '0')
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-/** "Today, 09:00", "Yesterday, 18:21", "Wed 16 Dec, 17:12", with the year when it is another. */
+/** "Today, 9:00 AM", "Yesterday, 6:21 PM", "Wed 16 Dec, 5:12 PM", with the year when it is another. */
 export function whenOf(at: number | undefined, now: number): string {
   if (at === undefined) return ''
   const [day, today] = [new Date(at), new Date(now)]
-  const time = `${two(day.getHours())}:${two(day.getMinutes())}`
+  const time = timeOfDay(day.toISOString())
   const date = (one: Date) => Date.UTC(one.getFullYear(), one.getMonth(), one.getDate())
   const days = (date(today) - date(day)) / 86_400_000
   if (days === 0) return `Today, ${time}`
@@ -82,10 +81,7 @@ export function whenOf(at: number | undefined, now: number): string {
   const year = day.getFullYear() === today.getFullYear() ? '' : ` ${day.getFullYear()}`
   return `${DAYS[day.getDay()]} ${day.getDate()} ${MONTHS[day.getMonth()]}${year}, ${time}`
 }
-const clockOf = (at: number) => {
-  const time = new Date(at)
-  return [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join(':')
-}
+const clockOf = (at: number) => timeWithSeconds(new Date(at).toISOString())
 
 const isService = (source: string): source is 'github' | 'slack' | 'linear' => source === 'github' || source === 'slack' || source === 'linear'
 export interface Woke {
@@ -182,8 +178,14 @@ export function metaOf({ queuedAt, startedAt, endedAt, attempt, spendMicros }: R
   return [...times, `Attempt ${Math.max(attempt, 1)}`, ...(spendMicros > 0 ? [costOf(spendMicros)] : [])].join(' · ')
 }
 
-export function sessionLabel(sessions: readonly CardSession[], at: number): string {
-  const { role, attempt = 1 } = sessions[at]!
+type Session = CardSession & { title?: string }
+
+export function sessionLabel(sessions: readonly Session[], at: number): string {
+  const session = sessions[at]!
+  const { role, attempt = 1, title } = session
   if (role === 'run') return attempt > 1 ? `Run · attempt ${attempt}` : 'Run'
-  return `Worker ${sessions.slice(0, at + 1).filter((one) => one.role !== 'run').length}`
+  if (title) return title
+  const untitled = sessions.filter((one) => one.role !== 'run' && !one.title)
+  const label = sourceName('worker')
+  return untitled.length > 1 ? `${label} ${untitled.indexOf(session) + 1}` : label
 }

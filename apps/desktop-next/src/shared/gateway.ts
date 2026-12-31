@@ -46,6 +46,14 @@ function errorOf(status: number, body: Body, after?: number): GatewayError {
 }
 
 /** In pieces: one call with every byte is more arguments than there may be. */
+/** A body that is a file, sent as it is (`upload`), not as JSON. */
+class Sent {
+  constructor(
+    readonly bytes: Uint8Array,
+    readonly type: string,
+  ) {}
+}
+
 function base64Of(bytes: Uint8Array): string {
   let text = ''
   for (let at = 0; at < bytes.length; at += 32_768) text += String.fromCharCode(...bytes.subarray(at, at + 32_768))
@@ -172,7 +180,8 @@ export class Gateway implements Rest {
     const headers: Record<string, string> = { accept: 'application/json', ...this.headers(method, path), ...extra }
     // Gateway answers only the agents an app says it can start (nexus-agents `AGENT_LAUNCHERS_HEADER`).
     if (resourceOf(path) === '/v1/agents/access') headers['x-nexus-agent-launchers'] = 'claude,codex,agy,opencode'
-    if (body !== undefined) headers['content-type'] = 'application/json'
+    const file = body instanceof Sent
+    if (body !== undefined) headers['content-type'] = file ? body.type : 'application/json'
     // A caller that made the key where the act started keeps its own, under either spelling.
     const key = !Object.keys(headers).some((name) => name.toLowerCase() === 'idempotency-key') && actKey(method, path, body)
     if (key) headers['idempotency-key'] = key
@@ -189,7 +198,7 @@ export class Gateway implements Rest {
     if (wait > 0) throw new GatewayError(busyWords(wait), 429, 'rate_limited', null, wait)
     let response: Response
     try {
-      response = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(waitOf(method, path)), cache: 'no-store', ...(this.options.stays && { redirect: 'error' as const }) })
+      response = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : file ? (body.bytes as BodyInit) : JSON.stringify(body), signal: AbortSignal.timeout(waitOf(method, path)), cache: 'no-store', ...(this.options.stays && { redirect: 'error' as const }) })
     } catch (error) {
       throw new GatewayError((error as Error).name === 'TimeoutError' ? "Nexus didn't answer in time. Try again." : "Couldn't reach Nexus. Check your internet connection and try again.", 0, null, { cause: (error as Error).message })
     }
@@ -235,6 +244,7 @@ export class Gateway implements Rest {
   put = <T>(path: string, body: unknown = {}, headers?: Record<string, string>) => this.call<T>('PUT', path, body, headers)
   patch = <T>(path: string, body: unknown = {}) => this.call<T>('PATCH', path, body)
   delete = <T>(path: string) => this.call<T>('DELETE', path)
+  upload = <T>(path: string, bytes: Uint8Array, type: string) => this.call<T>('POST', path, new Sent(bytes, type))
 
   /** Who the token is for. */
   async account(): Promise<Account> {

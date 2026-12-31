@@ -62,7 +62,7 @@
 }
 .prose :is(ul, ol) {
   list-style-position: outside;
-  padding-left: 22px;
+  padding-inline-start: 22px;
 }
 .prose ul {
   list-style-type: disc;
@@ -75,7 +75,7 @@
 }
 .prose li {
   padding-block: 0;
-  padding-left: 2px;
+  padding-inline-start: 2px;
 }
 .prose li::marker {
   color: var(--color-faint);
@@ -131,8 +131,8 @@
   font-family: var(--font-mono);
 }
 .prose blockquote {
-  border-left: 2px solid var(--color-border);
-  padding-left: 12px;
+  border-inline-start: 2px solid var(--color-border);
+  padding-inline-start: 12px;
   font-style: normal;
   color: var(--color-muted-foreground);
 }
@@ -149,7 +149,8 @@
 .prose :is(th, td) {
   border: none;
   border-bottom: 1px solid var(--color-border);
-  padding: 6px 16px 6px 0;
+  padding-block: 6px;
+  padding-inline: 0 16px;
   text-align: start;
   vertical-align: top;
   /* A short word stays whole. A table too wide for its place scrolls. */
@@ -223,10 +224,10 @@
 /* A task has its box; a bullet beside it says nothing. */
 .prose li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
   list-style: none;
-  margin-left: -22px;
+  margin-inline-start: -22px;
 }
 .prose li > input[type="checkbox"] {
-  margin-right: 8px;
+  margin-inline-end: 8px;
 }
 
 /* Streamdown's own look for code is a box in a box, under a bar. This is one well. Its language stands beside Copy. */

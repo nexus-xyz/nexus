@@ -3,9 +3,18 @@ import type { Page } from 'playwright-core'
 import nexus from './nexus'
 import type { Shots } from './shots'
 
+async function paired(page: Page) {
+  await nexus.edit.run(page)
+  const card = page.getByRole('group', { name: 'Edit before it goes' })
+  const cancel = await card.getByRole('button', { name: 'Cancel' }).boundingBox()
+  const save = await card.getByRole('button', { name: 'Save changes' }).boundingBox()
+  assert.ok(cancel && save && cancel.y === save.y, 'Keep Cancel beside Save changes')
+  await card.getByText('Nothing is sent yet. Nexus asks for your approval again.').waitFor()
+}
+
 function edit(how: 'click' | 'enter' | 'lines') {
   return async (page: Page) => {
-    await nexus.edit.run(page)
+    await paired(page)
     const field = page.getByRole('textbox', { name: how === 'lines' ? 'Message' : 'Subject', exact: true })
     const save = page.getByRole('button', { name: 'Save changes' })
     const card = page.getByRole('group', { name: 'Edit before it goes' })
@@ -33,8 +42,9 @@ function edit(how: 'click' | 'enter' | 'lines') {
 }
 
 export default {
-  click: { ...nexus.edit, run: edit('click') },
-  enter: { ...nexus.edit, run: edit('enter') },
+  paired: { ...nexus.edit, size: [760, 800], run: paired },
+  click: { ...nexus.edit, size: [760, 800], run: edit('click') },
+  enter: { ...nexus.edit, size: [760, 800], run: edit('enter') },
   lines: { ...nexus.edit, run: edit('lines') },
   purchase: {
     ...nexus.purchase,

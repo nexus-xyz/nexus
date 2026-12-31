@@ -9,6 +9,12 @@ const open = async (page: Page) => {
   await page.keyboard.press('Control+Backquote')
   await page.getByRole('tabpanel', { name: 'Terminal 1' }).getByText('git status').first().waitFor()
 }
+const find = async (page: Page) => {
+  await open(page)
+  await page.locator('.xterm').first().click()
+  await page.keyboard.press('Control+Shift+F')
+  return page.getByRole('textbox', { name: 'Find in terminal' })
+}
 const at = { world: 'workbench', path: '/session/cs_bench' }
 const tall = async (page: Page) => Math.round((await panel(page).boundingBox())!.height)
 
@@ -243,13 +249,28 @@ export default {
       await page.getByText('survives').waitFor()
     },
   },
+  'find-empty': {
+    ...at,
+    run: async (page) => {
+      const field = await find(page)
+      await field.fill('no-such-file-in-the-terminal')
+      await page.getByRole('status').filter({ hasText: 'No matches' }).waitFor()
+    },
+  },
   find: {
     ...at,
     run: async (page) => {
-      await open(page)
-      await page.locator('.xterm').first().click()
-      await page.keyboard.press('Control+Shift+F')
-      await page.getByRole('textbox', { name: 'Find in terminal' }).fill('login')
+      const field = await find(page)
+      await field.fill('login')
+      const bar = await field.boundingBox()
+      const match = await page.locator('.xterm-rows').getByText('src/auth/login.ts').first().boundingBox()
+      assert.ok(bar && match && bar.y >= match.y + match.height, 'Keep the search field below the match on line two')
+      await field.fill('not-in-this-terminal')
+      const none = page.getByRole('status').filter({ hasText: 'No matches' })
+      await none.waitFor()
+      await field.fill('login')
+      await field.press('Shift+Enter')
+      await none.waitFor({ state: 'hidden' })
     },
   },
 } satisfies Shots

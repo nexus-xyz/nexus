@@ -131,6 +131,12 @@ describe('the kit’s theme rules for a catalog manifest', () => {
     expect(check({ dark: { main: '#101014' }, layout: { focus: { tool: 'browser' } } })).toEqual({ refusals: [{ code: 'unsupported', at: 'layout', message: expect.any(String) }] })
     expect(check({ dark: { main: '#101014' }, layout: { focus: { tool: 'nowhere' } } })).toMatchObject({ refusals: [{ at: expect.stringMatching(/^layout/) }] })
   })
+
+  it('refuse a background, which the preview does not draw, and a broken one as the rules do', () => {
+    const background = { kind: 'pixel-scene', scene: `sha256:${'a1'.repeat(32)}`, mask: `sha256:${'0f'.repeat(32)}`, size: [384, 216], horizon: 0.5, sky: ['#24193f', '#f8bd92'], clouds: 1, wind: 0.5 }
+    expect(check({ dark: { main: '#101014' }, background })).toEqual({ refusals: [{ code: 'unsupported', at: 'background', message: expect.any(String) }] })
+    expect(check({ dark: { main: '#101014' }, background: { ...background, wind: 2 } })).toMatchObject({ refusals: [{ code: 'bad_motion', at: 'background.wind' }] })
+  })
 })
 
 describe('the card', () => {

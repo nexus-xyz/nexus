@@ -16,9 +16,11 @@ fn delivered(names: &[&str], app_servers: crate::mcp_servers::AppServers) -> Ses
     }
 }
 
+/// Every tool of Nexus's three servers is allowed in every mode and in both agents, after the server wildcards: Nexus
+/// decides each call by the session's mode. Another server's tools follow the mode.
 #[cfg(feature = "opencode")]
 #[test]
-fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() {
+fn each_mode_allows_every_nexus_tool_after_the_server_wildcards() {
     use crate::orchestra::{SERVER, Toolsets};
 
     for terminal in [false, true] {
@@ -36,50 +38,16 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                 ..Default::default()
             },
         );
-        let builtin_reads = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
-        let check_rules = |rules: &Map<String, Value>, effect, native: &[(&str, &str)], allow_reads| {
+        let nexus_allows: Vec<String> = crate::nexus_tools::by_server()
+            .into_iter()
+            .flat_map(|(server, tools)| tools.into_iter().map(move |tool| format!("{server}_{tool}")))
+            .collect();
+        let check_rules = |rules: &Map<String, Value>, effect, native: &[(&str, &str)]| {
             let mut expected = native.to_vec();
             expected.extend(["nexus_*", "nexus_browser_*", "db_*", "nexus_app_*"].map(|key| (key, effect)));
-            if allow_reads {
-                expected.extend(builtin_reads.lines().map(|key| (key, "allow")));
-                for key in [
-                    "nexus_app_wait_sessions",
-                    "nexus_app_read_session_result",
-                    "nexus_app_list_sessions",
-                    "nexus_app_list_projects",
-                    "nexus_app_subscribe_session",
-                    "nexus_app_message_status",
-                    "nexus_app_inbox_status",
-                    "nexus_app_inbox_read",
-                    "nexus_app_list_schedules",
-                    "nexus_app_check_usage",
-                    "nexus_app_whoami",
-                    "nexus_app_report_to_parent",
-                ] {
-                    expected.push((key, "allow"));
-                }
-            }
-            if terminal {
-                if effect != "deny" {
-                    expected.extend(
-                        [
-                            "nexus_app_terminal_open",
-                            "nexus_app_terminal_run",
-                            "nexus_app_terminal_request_user",
-                        ]
-                        .map(|key| (key, "allow")),
-                    );
-                }
-                if allow_reads {
-                    expected.extend(["nexus_app_terminal_read", "nexus_app_terminal_list"].map(|key| (key, "allow")));
-                }
-                if effect != "allow" {
-                    expected
-                        .extend(["nexus_app_terminal_input", "nexus_app_terminal_interrupt"].map(|key| (key, "deny")));
-                }
-                if native.is_empty() {
-                    expected.push(("bash", "deny"));
-                }
+            expected.extend(nexus_allows.iter().map(|key| (key.as_str(), "allow")));
+            if terminal && native.is_empty() {
+                expected.push(("bash", "deny"));
             }
             let actual: Vec<_> = rules
                 .iter()
@@ -101,116 +69,51 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                 "allow",
             ),
         ] {
-            for setting in [false, true] {
-                // Auto allows the read-only Nexus tools without the Settings option.
-                let allow_reads = setting || mode == PermissionMode::Auto;
-                let mut env = HashMap::new();
-                with_mode(&mut env, mode, &mcp, setting);
-                let config = config(&env);
-                assert_eq!(config["default_agent"], agent);
-                check_rules(
-                    config["permission"].as_object().expect("permission map"),
-                    effect,
-                    &[
-                        ("edit", edit),
-                        ("bash", if terminal { "deny" } else { rest }),
-                        ("webfetch", rest),
-                        ("external_directory", outside),
-                    ],
-                    allow_reads,
-                );
-                check_rules(
-                    config["agent"]["plan"]["permission"]
-                        .as_object()
-                        .expect("permission map"),
-                    "deny",
-                    &[],
-                    allow_reads,
-                );
-                let build_effect = if mode == PermissionMode::Plan { "ask" } else { effect };
-                check_rules(
-                    config["agent"]["build"]["permission"]
-                        .as_object()
-                        .expect("permission map"),
-                    build_effect,
-                    &[],
-                    allow_reads,
-                );
-            }
+            let mut env = HashMap::new();
+            with_mode(&mut env, mode, &mcp);
+            let config = config(&env);
+            assert_eq!(config["default_agent"], agent);
+            check_rules(
+                config["permission"].as_object().expect("permission map"),
+                effect,
+                &[
+                    ("edit", edit),
+                    ("bash", if terminal { "deny" } else { rest }),
+                    ("webfetch", rest),
+                    ("external_directory", outside),
+                ],
+            );
+            check_rules(
+                config["agent"]["plan"]["permission"]
+                    .as_object()
+                    .expect("permission map"),
+                "deny",
+                &[],
+            );
+            let build_effect = if mode == PermissionMode::Plan { "ask" } else { effect };
+            check_rules(
+                config["agent"]["build"]["permission"]
+                    .as_object()
+                    .expect("permission map"),
+                build_effect,
+                &[],
+            );
         }
     }
 }
 
-/// The app actions run unasked, as in Claude Code and Codex, without the reads opt-in: `do_app_action`'s policy gate
-/// decides. Plan and OpenCode's plan agent keep `do_app_action` under the server's deny.
+/// A server the person configured under a Nexus server's name, or one whose actions overlap a Nexus server's, gets no
+/// allow: Nexus does not decide its calls.
 #[cfg(feature = "opencode")]
 #[test]
-fn the_app_actions_are_allowed_outside_plan() {
-    use crate::orchestra::{SERVER, Toolsets};
-
-    let mcp = delivered(
-        &[SERVER],
-        crate::mcp_servers::AppServers {
-            session_tools: Some(Toolsets {
-                app: crate::orchestra::AppActions::Full,
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    );
-    let (find, run) = ("nexus_app_find_app_action", "nexus_app_do_app_action");
-    for (mode, ran) in [
-        (PermissionMode::Default, Some("allow")),
-        (PermissionMode::Auto, Some("allow")),
-        (PermissionMode::Plan, None),
-        (PermissionMode::BypassPermissions, Some("allow")),
-    ] {
-        let mut env = HashMap::new();
-        with_mode(&mut env, mode, &mcp, false);
-        let config = config(&env);
-        let rules = &config["permission"];
-        assert_eq!(rules[find], "allow", "{mode:?}");
-        assert_eq!(rules[run].as_str(), ran, "{mode:?}");
-        assert_eq!(config["agent"]["plan"]["permission"][find], "allow");
-        assert!(config["agent"]["plan"]["permission"].get(run).is_none());
-        assert_eq!(config["agent"]["build"]["permission"][run], "allow");
-    }
-}
-
-#[cfg(feature = "opencode")]
-#[test]
-fn settings_preview_lists_all_opt_in_actions() {
-    let expected = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt")
-        .lines()
-        .chain([
-            "nexus_app_wait_sessions",
-            "nexus_app_read_session_result",
-            "nexus_app_list_sessions",
-            "nexus_app_list_projects",
-            "nexus_app_subscribe_session",
-            "nexus_app_message_status",
-            "nexus_app_inbox_status",
-            "nexus_app_inbox_read",
-            "nexus_app_list_schedules",
-            "nexus_app_check_usage",
-            "nexus_app_whoami",
-            "nexus_app_report_to_parent",
-            "nexus_app_terminal_read",
-            "nexus_app_terminal_list",
-        ]);
-    assert!(crate::harness::opencode_read_actions().eq(expected));
-}
-
-#[cfg(feature = "opencode")]
-#[test]
-fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
+fn settings_replacements_and_overlapping_names_get_no_allows() {
     let mut env = HashMap::new();
     for replacement in ["nexus", "Nexus", "NEXUS"] {
         let mcp = delivered(
             &[replacement, "nexus_browser"],
             crate::mcp_servers::AppServers::default(),
         );
-        with_mode(&mut env, PermissionMode::Default, &mcp, true);
+        with_mode(&mut env, PermissionMode::Default, &mcp);
         let config = config(&env);
         assert_eq!(
             config["agent"]["plan"]["permission"],
@@ -219,6 +122,18 @@ fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
         assert!(config["permission"].get("nexus_recall").is_none());
         assert!(config["permission"].get("nexus_browser_browser_read").is_none());
     }
+    // A configured `nexus_app` server's actions start with the built-in server's prefix: they stay under its own rule.
+    let mcp = delivered(
+        &["nexus", "nexus_app"],
+        crate::mcp_servers::AppServers {
+            nexus: true,
+            ..Default::default()
+        },
+    );
+    with_mode(&mut env, PermissionMode::Default, &mcp);
+    let config = config(&env);
+    assert_eq!(config["permission"]["nexus_recall"], "allow");
+    assert!(config["permission"].get("nexus_app_start_session").is_none());
 }
 
 #[cfg(feature = "opencode")]
@@ -226,14 +141,14 @@ fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
 fn the_mode_keeps_the_gateway_provider_already_in_the_config() {
     let gateway = json!({"enabled_providers": ["nexus"], "model": "nexus/zai/glm-5.3", "provider": {"nexus": {}}});
     let mut env = HashMap::from([(CONFIG_VAR.to_string(), gateway.to_string())]);
-    with_mode(&mut env, PermissionMode::AcceptEdits, &SessionMcp::default(), false);
+    with_mode(&mut env, PermissionMode::AcceptEdits, &SessionMcp::default());
     let config = config(&env);
     assert_eq!(config["enabled_providers"], json!(["nexus"]));
     assert_eq!(config["model"], "nexus/zai/glm-5.3");
     assert_eq!(config["permission"]["edit"], "allow");
     // A config that is not a JSON object is replaced, not merged.
     let mut env = HashMap::from([(CONFIG_VAR.to_string(), "not json".to_string())]);
-    with_mode(&mut env, PermissionMode::Default, &SessionMcp::default(), false);
+    with_mode(&mut env, PermissionMode::Default, &SessionMcp::default());
     assert_eq!(config_keys(&env), ["agent", "default_agent", "permission"]);
 }
 
@@ -324,7 +239,7 @@ fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
         },
         ..Default::default()
     };
-    with_mode(&mut spawn.env, PermissionMode::Default, &mcp, false);
+    with_mode(&mut spawn.env, PermissionMode::Default, &mcp);
 
     assert_eq!(spawn.args, ["acp"]);
     assert!(!spawn.env[CONFIG_VAR].contains(&grant.token));

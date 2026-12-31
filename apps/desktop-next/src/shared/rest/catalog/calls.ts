@@ -2,7 +2,7 @@ import { GatewayError } from '../../gateway'
 import { serverName, shareable } from '../../mcp'
 import type { McpServerInput } from '../../nexus-kit/protocol/types'
 import { defineRest, type Rest } from '../api'
-import { type Card, type Install, type Kind, type MySkill, type Promotion, setupSummary } from '../catalog'
+import { type Card, type CatalogTheme, type Install, type Kind, type MySkill, type Promotion, setupSummary } from '../catalog'
 import { list, nullIfMissing, num, obj, query, seg, str, strings, type Obj } from '../read'
 
 const mine = (o: Obj): MySkill => ({ id: str(o.id), name: str(o.name), description: str(o.description), version: num(o.latestVersion) ?? num(o.version) ?? 1, updatedAt: str(o.updatedAt) })
@@ -59,6 +59,9 @@ const INVALID = "Couldn't check this item. Open the link again."
 const files = (value: unknown) => list(value).map((o) => ({ name: str(o.name), content: str(o.content) }))
 const itemPath = (handle: string, slug: string) => `/v1/catalog/${seg(handle)}/${seg(slug)}/install`
 
+/** How long one image of a theme may take: about 1 MB. */
+const ASSET_TIME = 20_000
+
 const secure = (url: string) => url.startsWith('https://') && URL.canParse(url)
 
 /** Gateway checked it, and it is checked again: this is a program that would run. */
@@ -80,7 +83,22 @@ function install(answer: Obj, handle: string, slug: string): Install {
     throw new Error(INVALID)
   }
   const source = [manifest.repository, manifest.homepage].map(str).find(secure) ?? ''
-  return { handle, slug, kind, title: str(answer.title), trust: str(answer.trust), version: num(answer.version) ?? 0, revision, contentHash: str(answer.contentHash), skills: files(manifest.skills), rules: files(manifest.rules), servers, source }
+  const theme = kind === 'theme' ? themeOf(manifest) : null
+  return { handle, slug, kind, title: str(answer.title), trust: str(answer.trust), version: num(answer.version) ?? 0, revision, contentHash: str(answer.contentHash), skills: files(manifest.skills), rules: files(manifest.rules), servers, source, theme }
+}
+
+/** A mode of colours: names to strings, or nothing. */
+function mode(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const entries = Object.entries(value)
+  return entries.every(([, colour]) => typeof colour === 'string') ? Object.fromEntries(entries) : undefined
+}
+
+/** A theme's parts as published. A mode of another shape is refused, so the preview never shows a part it would drop. */
+function themeOf(manifest: Obj): CatalogTheme {
+  const [light, dark] = [mode(manifest.light), mode(manifest.dark)]
+  if ((manifest.light !== undefined && !light) || (manifest.dark !== undefined && !dark) || (!light && !dark)) throw new Error(INVALID)
+  return { ...(light && { light }), ...(dark && { dark }), ...(manifest.layout !== undefined && { layout: manifest.layout }), ...(manifest.background !== undefined && { background: manifest.background }) }
 }
 
 /** The hint the desktop app adds to Gateway's refusal of a skill. */
@@ -242,5 +260,16 @@ export default defineRest<'catalog'>({
     const same = typeof receipt.first === 'boolean' && receipt.handle === item.handle && receipt.slug === item.slug && receipt.version === item.version && receipt.contentHash === item.contentHash && receipt.revision === item.revision
     if (!same) throw new Error("What was installed doesn't match what you reviewed. Open the link again.")
     return { renew: false }
+  },
+  // Content-addressed and immutable: the caller keeps it by its hash. Anything but a PNG is no image of a theme.
+  'catalog.asset': async ({ hash }, rest) => {
+    if (!/^[0-9a-f]{64}$/.test(hash)) return null
+    try {
+      const { data, headers } = await rest.file(`/v1/catalog/assets/${hash}`, ASSET_TIME)
+      return headers.get('content-type')?.split(';')[0]?.trim() === 'image/png' ? `data:image/png;base64,${data}` : null
+    } catch (error) {
+      if (status(error) === 404 || status(error) === 403) return null
+      throw error
+    }
   },
 })

@@ -510,12 +510,60 @@ fn build(
             .set_claude_trust(&project, true)
             .unwrap_or_else(|e| panic!("{e}"));
     }
+    allow_nexus_asks(&workbench, &host);
     Setup {
         host,
         workbench,
         project,
         root,
     }
+}
+
+/// The request ids of Nexus's own permission asks (`nexus_workbench::tool_policy::ask`).
+pub const NEXUS_ASK: &str = "nexus_";
+
+/// Nexus asks the person before some of its own tools, by the session's mode (`nexus_workbench::tool_policy`). These
+/// tests are about other things, so the person allows each of these asks at once. The unit tests of `tool_policy`
+/// check the asks themselves. Only in a test with a Tokio runtime.
+fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let (workbench, host) = (workbench.clone(), host.clone());
+    nexus_task::spawn(async move {
+        loop {
+            let changed = host.events_changed.notified();
+            let Ok(threads) = workbench.threads() else {
+                return;
+            };
+            for thread in threads {
+                let events = workbench.events(&thread.id, 0).unwrap_or_default();
+                let resolved: std::collections::HashSet<&str> = events
+                    .iter()
+                    .filter_map(|stored| match &stored.event {
+                        WbEvent::ApprovalResolved { request_id, .. } => Some(request_id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for stored in &events {
+                    if let WbEvent::Approval { request_id, .. } = &stored.event
+                        && request_id.starts_with(NEXUS_ASK)
+                        && !resolved.contains(request_id.as_str())
+                    {
+                        let _ = workbench.approve(
+                            &thread.id,
+                            request_id,
+                            nexus_workbench::event::Decision::Allow,
+                            None,
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+            changed.await;
+        }
+    });
 }
 
 /// [`setup`] over a project the person was never asked about.

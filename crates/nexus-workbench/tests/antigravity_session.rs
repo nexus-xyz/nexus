@@ -225,18 +225,23 @@ async fn personal_auto_starts_again_without_the_sandbox_once_agy_offers_auto() {
             .unwrap_or_else(|e| panic!("{e}"));
         wait_for(&s.workbench, &created.id, |e| turn_ends(e).len() == turns).await;
     }
-    assert_eq!(
-        starts(&s),
-        [
-            vec![
-                "--sandbox".to_string(),
-                "--settings".into(),
-                r#"{"toolPermission":"proceed-in-sandbox"}"#.into(),
-                "acp".into()
-            ],
-            vec!["acp".to_string()],
-        ]
-    );
+    let starts = starts(&s);
+    assert_eq!(starts.len(), 2);
+    for (start, sandbox, permission) in [
+        (&starts[0], true, serde_json::json!("proceed-in-sandbox")),
+        (&starts[1], false, serde_json::Value::Null),
+    ] {
+        assert_eq!(start.first().is_some_and(|arg| arg == "--sandbox"), sandbox);
+        assert_eq!(start.last().map(String::as_str), Some("acp"));
+        let at = start.iter().position(|arg| arg == "--settings").expect("agy settings");
+        let settings: serde_json::Value = serde_json::from_str(&start[at + 1]).expect("settings JSON");
+        assert_eq!(settings["toolPermission"], permission);
+        // Nexus's own tools run without agy's ask in every mode.
+        assert_eq!(
+            settings["permissions"]["allow"],
+            serde_json::json!(["mcp(nexus/*)", "mcp(nexus_app/*)", "mcp(nexus_browser/*)"])
+        );
+    }
     let loads = std::fs::read_to_string(s.host.memory.join("loads")).unwrap_or_default();
     assert_eq!(loads.lines().collect::<Vec<_>>(), ["fake-agy-session"]);
     assert_eq!(modes(&s), ["auto", "auto"]);

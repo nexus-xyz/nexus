@@ -6,7 +6,7 @@ import { Globe } from 'lucide-react'
 vi.stubGlobal('location', { search: '?interface=default', href: 'app://nexus/index.html?interface=default#/' })
 const apply = vi.hoisted(() => vi.fn())
 vi.mock('./palette', () => ({ apply }))
-vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {} }))
+vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {}, wearThemeBackground: () => {} }))
 
 const { setPlatform } = await import('@/services/platform')
 setPlatform({ os: 'linux', has: {} } as never)

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 
 // Restore from one window's Settings row reaches every open window: main pushes `app.restoreDefaultInterface` to each
 // (src/main/ipc.ts), and each window, as models/start.ts does, runs `restoreHere` on it.
-vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {} }))
+vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {}, wearThemeBackground: () => {} }))
 
 /** Main: the listeners of `app.restoreDefaultInterface` of each open window. */
 const windows: (() => void)[][] = []

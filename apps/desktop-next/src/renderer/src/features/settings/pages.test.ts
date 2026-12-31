@@ -106,7 +106,7 @@ describe("the settings' list", () => {
       ['General', 'General', 'External shares'],
       ['People', 'Members', 'Teams'],
       ['Usage and billing', 'Usage', 'Calls', 'Coding agents', 'Cloud', 'Budgets', 'Billing'],
-      ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Providers'],
+      ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Provider prices'],
       ['Policies: Bots and meetings'],
       ['Policies: Connectors'],
       ['Policies: Cloud machines'],
@@ -318,6 +318,7 @@ const WANTED: [string, string][] = [
   ['default model', 'model-policy:default-model'],
   ['block a model', 'model-policy:rules'],
   ['gemini key', 'providers'],
+  ['provider prices', 'model-providers'],
   ['web search', 'general:web-search'],
   ['public links', 'general:sharing'],
   ['external shares', 'external-shares'],
@@ -337,6 +338,9 @@ const WANTED: [string, string][] = [
 
 describe('the search', () => {
   const first = (query: string, who = access()) => search(layout(settingsSections.all(), who), who, query)
+  it('finds both provider tabs by the shared search word', () => {
+    expect(first('providers').map(({ key }) => key)).toEqual(expect.arrayContaining(['providers', 'model-providers']))
+  })
   it('takes what people type to its setting', () => {
     queryClient.setQueryData(['connections', 'catalog'], ['GitHub', 'Notion', 'Gmail', 'Slack'].map((name) => ({ id: name.toLowerCase(), name, purpose: '' })))
     useSchedules.setState({ list: [{ id: 'sch_checks', title: 'Nightly checks' } as Schedule] })

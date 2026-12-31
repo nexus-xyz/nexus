@@ -40,7 +40,7 @@ export function RequestForm({ skill, version, close, opened }: { skill: SkillDet
     }, 'Sent for approval.')
   return (
     <Section title={`Add version ${version} to the library`} foot="Only this version is added, after someone else approves it. Later edits aren't included." action={save.status}>
-      <div className="flex flex-col gap-3 py-3">
+      <div className="flex flex-col gap-3 py-3 *:mb-0">
         {why ? (
           <Note>{why}</Note>
         ) : (
@@ -195,7 +195,7 @@ function Snapshot({ p }: { p: PromotionDetail }) {
           </Fragment>
         ))}
       </dl>
-      <div className="flex flex-col gap-3 py-3">
+      <div className="flex flex-col gap-3 py-3 *:mb-0">
         {allows(p, 'approve', access) && <Note>Read this carefully before you approve it: agents will follow it.</Note>}
         {matches.map((n) => (
           <Note key={n.place + n.name}>
@@ -227,7 +227,7 @@ function Snapshot({ p }: { p: PromotionDetail }) {
         {question ? (
           <form
             aria-label={question.title}
-            className="flex flex-col gap-2 rounded-md border border-border p-3"
+            className="flex flex-col gap-2 rounded-md border border-border p-3 *:mb-0"
             onSubmit={(e) => {
               e.preventDefault()
               if (step !== 'approve') decide()

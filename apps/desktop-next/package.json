@@ -66,6 +66,7 @@
     "@streamdown/mermaid": "2.0.0",
     "electron-updater": "6.8.11",
     "katex": "0.19.1",
+    "parse5": "8.1.1",
     "pdfjs-dist": "6.5.438",
     "ws": "8.23.4"
   },
