@@ -18,7 +18,7 @@ export function OwnMonth({ month, day }: { month: Month; day(at: string): string
   return (
     <Section>
       <Row lead={<Passes className="passes-small" />} label={label} hint={hint}>
-        <Button loading={moving} onClick={() => (own === here ? navigate('settings', { section: 'billing' }) : pickOrg(own, 'billing'))}>
+        <Button data-long loading={moving} onClick={() => (own === here ? navigate('settings', { section: 'billing' }) : pickOrg(own, 'billing'))}>
           Open Billing
         </Button>
       </Row>
