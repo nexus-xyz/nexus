@@ -129,9 +129,7 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     handle(message, version, |name, args| async move {
-        workbench
-            .browse(session, &name, args, |args| perform(name.clone(), args))
-            .await
+        super::gate::browse(workbench, session, &name, args, |args| perform(name.clone(), args)).await
     })
     .await
 }

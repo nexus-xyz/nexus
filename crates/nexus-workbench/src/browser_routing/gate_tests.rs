@@ -87,7 +87,7 @@ fn browse<'a>(
     tool: &'a str,
     args: Value,
 ) -> impl Future<Output = Result<Value>> + 'a {
-    wb.browse(SESSION, tool, args, move |args| fake.act(tool, args))
+    super::browse(wb, SESSION, tool, args, move |args| fake.act(tool, args))
 }
 
 /// Answers the next asks of Nexus's in the session, in order: each decision and the suggestion picked with it.
@@ -221,7 +221,7 @@ async fn allow_for_this_session_covers_the_sites_other_hosts_until_stop() {
     assert_eq!(other["url"], "https://docs.example.com/a");
     assert_eq!(asked(&wb).len(), 1);
     // Stop ends the session's sites.
-    wb.end_browser_sites(SESSION);
+    end_sites(&wb, SESSION);
     let mut after = std::pin::pin!(browse(&wb, &fake, "browser_read", json!({})));
     assert!(futures::poll!(after.as_mut()).is_pending(), "it asks again after Stop");
 }
@@ -287,8 +287,9 @@ async fn always_allow_in_this_project_is_kept_in_the_store_across_a_reopen() {
     assert!(asked(&wb)[0].0.contains("the websites on this computer"));
     let record = wb.record(SESSION).expect("the session");
     // Stop ends the session's own sites, not the project's.
-    wb.end_browser_sites(SESSION);
-    assert!(wb.browser_site_allowed(
+    end_sites(&wb, SESSION);
+    assert!(site_allowed(
+        &wb,
         "another",
         &record,
         &site::site_of("http://127.0.0.1:3000/").expect("a site")

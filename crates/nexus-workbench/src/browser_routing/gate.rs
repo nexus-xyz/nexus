@@ -13,15 +13,17 @@
 //! yes, or to have a purchase confirmed. Then Nexus asks the person and sends the call again. So a page that moved to
 //! another site is never read or driven before the person allowed that site.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 
 use super::site::{self, Site, THIS_COMPUTER};
 use crate::event::{PermissionMode, PermissionSuggestion};
+use crate::store::ThreadRecord;
 use crate::store::browser_sites::ProjectKey;
-use crate::tool_policy::ask::{Answered, Asking, Card, for_session};
+use crate::tool_policy::ask::{Answered, Asking, Card, ask_person, for_session};
 use crate::tool_policy::{Gate, Server};
 use crate::{Result, Workbench};
 
@@ -212,234 +214,259 @@ fn unanswered(answered: Answered) -> String {
     }
 }
 
-impl Workbench {
-    /// Runs the browser's call of `tool` for session `session` through the gate: `perform` sends `args`, with the
-    /// gate's word added, to the browser. It may send them more than once, after the person said yes.
-    pub async fn browse<F, Fut>(&self, session: &str, tool: &str, mut args: Value, perform: F) -> Result<Value>
-    where
-        F: Fn(Value) -> Fut,
-        Fut: Future<Output = Result<Value>>,
-    {
-        if !args.is_object() {
-            args = json!({});
-        }
-        let record = self.record(session)?;
-        let mode = self.effective_mode(&record).map_err(|error| error.message)?;
-        let all = match site_gate(mode, tool) {
-            Gate::Run => true,
-            Gate::Ask => false,
-            Gate::Refuse(why) => return Err(format!("plan_mode: {tool}: {why}")),
+/// The hosts each session's browser was seen on, by session id: the gate tells the browser which of them it may use.
+/// Held in [`crate::tool_policy::ask::Grants`], with the rest of what Nexus's asks keep for a session.
+#[derive(Default)]
+pub(crate) struct Hosts(Mutex<HashMap<String, HashSet<String>>>);
+
+impl Hosts {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, HashSet<String>>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn seen(&self, session: &str) -> Vec<String> {
+        self.lock().get(session).into_iter().flatten().cloned().collect()
+    }
+
+    fn saw(&self, session: &str, host: String) {
+        self.lock().entry(session.to_owned()).or_default().insert(host);
+    }
+
+    fn end(&self, session: &str) {
+        self.lock().remove(session);
+    }
+
+    fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+fn hosts(workbench: &Workbench) -> &Hosts {
+    &workbench.inner.tool_grants.browser_hosts
+}
+
+/// Runs the browser's call of `tool` for session `session` through the gate: `perform` sends `args`, with the gate's
+/// word added, to the browser. It may send them more than once, after the person said yes.
+pub(crate) async fn browse<F, Fut>(
+    workbench: &Workbench,
+    session: &str,
+    tool: &str,
+    mut args: Value,
+    perform: F,
+) -> Result<Value>
+where
+    F: Fn(Value) -> Fut,
+    Fut: Future<Output = Result<Value>>,
+{
+    if !args.is_object() {
+        args = json!({});
+    }
+    let record = workbench.record(session)?;
+    let mode = workbench.effective_mode(&record).map_err(|error| error.message)?;
+    let all = match site_gate(mode, tool) {
+        Gate::Run => true,
+        Gate::Ask => false,
+        Gate::Refuse(why) => return Err(format!("plan_mode: {tool}: {why}")),
+    };
+    // None: no purchase can come of the tool. Some(None): the agent did not say.
+    let purchase = DRIVES
+        .contains(&tool)
+        .then(|| args.get("purchase").and_then(Value::as_bool));
+    let mut confirmed: Option<String> = None;
+    // The sites the person allowed for this call alone.
+    let mut once: HashSet<Site> = HashSet::new();
+    for _ in 0..ROUNDS {
+        let purchase_word = match (purchase, &confirmed) {
+            (None, _) => Value::Null,
+            (Some(None), _) => json!("unsaid"),
+            (Some(Some(false)), _) => json!("no"),
+            (Some(Some(true)), None) => json!("check"),
+            (Some(Some(true)), Some(control)) => json!({"confirmed": control}),
         };
-        // None: no purchase can come of the tool. Some(None): the agent did not say.
-        let purchase = DRIVES
-            .contains(&tool)
-            .then(|| args.get("purchase").and_then(Value::as_bool));
-        let mut confirmed: Option<String> = None;
-        // The sites the person allowed for this call alone.
-        let mut once: HashSet<Site> = HashSet::new();
-        for _ in 0..ROUNDS {
-            let purchase_word = match (purchase, &confirmed) {
-                (None, _) => Value::Null,
-                (Some(None), _) => json!("unsaid"),
-                (Some(Some(false)), _) => json!("no"),
-                (Some(Some(true)), None) => json!("check"),
-                (Some(Some(true)), Some(control)) => json!({"confirmed": control}),
-            };
-            let hosts = self.allowed_browser_hosts(session, &record, &once);
-            args[GATE_FIELD] = json!({"all": all, "hosts": hosts, "purchase": purchase_word});
-            let answer = perform(args.clone()).await?;
-            let Some(kind) = answer.get(REPLY_FIELD).and_then(Value::as_str) else {
-                return Ok(answer);
-            };
-            let url = answer["url"].as_str().unwrap_or_default();
-            let (Some(host), Some(site)) = (site::host_of(url), site::site_of(url)) else {
-                return Err("The browser asked about a page that is no website.".into());
-            };
-            match kind {
-                "site" => {
-                    self.saw_browser_host(session, host);
-                    let done = answer["done"] == true;
-                    let allowed = all || once.contains(&site) || self.browser_site_allowed(session, &record, &site);
-                    if !allowed {
-                        match self.ask_site(session, tool, &record, &site, url, mode).await? {
-                            Answered::Allowed => {
-                                once.insert(site.clone());
-                            }
-                            Answered::Denied if done => return Ok(moved_away(answer["result"].clone(), &site)),
-                            Answered::Denied => {
-                                return Err(format!(
-                                    "The person did not allow the agent to use {} in the browser. Do not try it again \
-                                     unless they ask.",
-                                    named(&site)
-                                ));
-                            }
-                            other => return Err(unanswered(other)),
+        let hosts = allowed_hosts(workbench, session, &record, &once);
+        args[GATE_FIELD] = json!({"all": all, "hosts": hosts, "purchase": purchase_word});
+        let answer = perform(args.clone()).await?;
+        let Some(kind) = answer.get(REPLY_FIELD).and_then(Value::as_str) else {
+            return Ok(answer);
+        };
+        let url = answer["url"].as_str().unwrap_or_default();
+        let (Some(host), Some(site)) = (site::host_of(url), site::site_of(url)) else {
+            return Err("The browser asked about a page that is no website.".into());
+        };
+        match kind {
+            "site" => {
+                self::hosts(workbench).saw(session, host);
+                let done = answer["done"] == true;
+                let allowed = all || once.contains(&site) || site_allowed(workbench, session, &record, &site);
+                if !allowed {
+                    match ask_site(workbench, session, tool, &record, &site, url, mode).await? {
+                        Answered::Allowed => {
+                            once.insert(site.clone());
                         }
-                    }
-                    if done {
-                        return Ok(moved_to(answer["result"].clone(), &site));
-                    }
-                }
-                "purchase" if purchase == Some(Some(true)) && confirmed.is_none() => {
-                    let control = answer["control"].as_str().unwrap_or_default().to_owned();
-                    match self.ask_purchase(session, tool, &args, &site).await? {
-                        Answered::Allowed => confirmed = Some(control),
+                        Answered::Denied if done => return Ok(moved_away(answer["result"].clone(), &site)),
                         Answered::Denied => {
-                            return Err(
-                                "The person did not allow this purchase. Nothing was bought. Do not try it \
-                                        again unless they ask."
-                                    .into(),
-                            );
+                            return Err(format!(
+                                "The person did not allow the agent to use {} in the browser. Do not try it again \
+                                 unless they ask.",
+                                named(&site)
+                            ));
                         }
                         other => return Err(unanswered(other)),
                     }
                 }
-                _ => return Err("The browser asked Nexus something it does not know. Update Nexus.".into()),
+                if done {
+                    return Ok(moved_to(answer["result"].clone(), &site));
+                }
             }
-        }
-        Err("The page kept moving to other sites. Read it, then try again.".into())
-    }
-
-    async fn ask_site(
-        &self,
-        session: &str,
-        tool: &str,
-        record: &crate::store::ThreadRecord,
-        site: &Site,
-        url: &str,
-        mode: PermissionMode,
-    ) -> Result<Answered> {
-        let description = if mode == PermissionMode::Plan {
-            format!(
-                "Let the agent look at {} in the browser? It sees the pages as you are signed in there.",
-                named(site)
-            )
-        } else {
-            format!(
-                "Let the agent use {} in the browser? It sees the pages as you are signed in there, and it can click \
-                 and type. It never types passwords, card numbers or IDs.",
-                named(site)
-            )
-        };
-        let mut suggestions = vec![for_session()];
-        if !record.summary.project_id.is_empty() {
-            suggestions.push(always(site));
-        }
-        let input = json!({"site": site.as_str(), "address": origin(url)});
-        let card = Card {
-            server: Server::Browser,
-            tool,
-            input: &input,
-            description,
-            suggestions,
-            asking: Asking::Site(site.clone()),
-        };
-        self.ask_person(session, card).await.map_err(|error| error.message)
-    }
-
-    async fn ask_purchase(&self, session: &str, tool: &str, args: &Value, site: &Site) -> Result<Answered> {
-        let (what, amount) = (said(args, "what"), said(args, "amount"));
-        let input = json!({"site": site.as_str(), "what": what, "amount": amount});
-        let card = Card {
-            server: Server::Browser,
-            tool,
-            input: &input,
-            description: purchase_question(site, what.as_deref(), amount.as_deref()),
-            suggestions: Vec::new(),
-            asking: Asking::Purchase,
-        };
-        self.ask_person(session, card).await.map_err(|error| error.message)
-    }
-
-    /// Who the session's project keeps its sites for.
-    fn browser_project_key(&self, record: &crate::store::ThreadRecord) -> (String, String, String) {
-        let identity = self.inner.host.session_choice_identity().unwrap_or_default();
-        (self.config().scope, identity, record.summary.project_id.clone())
-    }
-
-    fn browser_site_allowed(&self, session: &str, record: &crate::store::ThreadRecord, site: &Site) -> bool {
-        let (scope, identity, project) = self.browser_project_key(record);
-        let key = ProjectKey {
-            scope: &scope,
-            identity: &identity,
-            project: &project,
-        };
-        self.store()
-            .browser_site_allowed(session, &key, site.as_str())
-            .unwrap_or_else(|error| {
-                eprintln!("nexus-workbench: read the browser's sites: {error}");
-                false
-            })
-    }
-
-    /// The hosts the session's browser showed whose site has a yes, for the session or in `once`.
-    fn allowed_browser_hosts(
-        &self,
-        session: &str,
-        record: &crate::store::ThreadRecord,
-        once: &HashSet<Site>,
-    ) -> Vec<String> {
-        let seen: Vec<String> = {
-            let hosts = lock(&self.inner.browser_hosts);
-            hosts.get(session).into_iter().flatten().cloned().collect()
-        };
-        let mut allowed: Vec<String> = seen
-            .into_iter()
-            .filter(|host| {
-                site::site_of_host(host)
-                    .is_some_and(|site| once.contains(&site) || self.browser_site_allowed(session, record, &site))
-            })
-            .collect();
-        allowed.sort();
-        allowed
-    }
-
-    fn saw_browser_host(&self, session: &str, host: String) {
-        lock(&self.inner.browser_hosts)
-            .entry(session.to_owned())
-            .or_default()
-            .insert(host);
-    }
-
-    /// "Allow for this session" for `site` in session `session`, until its Stop.
-    pub(crate) fn allow_site_for_session(&self, session: &str, site: &Site) -> Result<()> {
-        self.store().allow_browser_site_for_session(session, site.as_str())
-    }
-
-    /// "Always allow in this project" for `site`, in the project of session `session`. A session with no project
-    /// keeps it for the session.
-    pub(crate) fn allow_site_for_project(&self, session: &str, site: &Site) -> Result<()> {
-        let record = self.record(session)?;
-        if record.summary.project_id.is_empty() {
-            return self.allow_site_for_session(session, site);
-        }
-        let (scope, identity, project) = self.browser_project_key(&record);
-        let key = ProjectKey {
-            scope: &scope,
-            identity: &identity,
-            project: &project,
-        };
-        self.store().allow_browser_site_for_project(&key, site.as_str())
-    }
-
-    /// Session `session` stopped: its sites end. The project's stay.
-    pub(crate) fn end_browser_sites(&self, session: &str) {
-        lock(&self.inner.browser_hosts).remove(session);
-        if let Err(error) = self.store().forget_browser_session_sites(session) {
-            eprintln!("nexus-workbench: forget the browser's sites: {error}");
+            "purchase" if purchase == Some(Some(true)) && confirmed.is_none() => {
+                // The person's yes holds only for the control whose words the browser gave: none, and it holds for
+                // nothing.
+                let Some(control) = answer["control"].as_str().map(str::to_owned) else {
+                    return Err("The browser did not say which control buys. Nothing was bought.".into());
+                };
+                match ask_purchase(workbench, session, tool, &args, &site).await? {
+                    Answered::Allowed => confirmed = Some(control),
+                    Answered::Denied => {
+                        return Err(
+                            "The person did not allow this purchase. Nothing was bought. Do not try it again unless \
+                             they ask."
+                                .into(),
+                        );
+                    }
+                    other => return Err(unanswered(other)),
+                }
+            }
+            _ => return Err("The browser asked Nexus something it does not know. Update Nexus.".into()),
         }
     }
+    Err("The page kept moving to other sites. Read it, then try again.".into())
+}
 
-    /// Every site the person allowed ends, for every session and project on this host: "Clear website data". How many
-    /// there were.
-    pub fn forget_browser_sites(&self) -> Result<usize> {
-        lock(&self.inner.browser_hosts).clear();
-        self.store().forget_browser_sites()
+async fn ask_site(
+    workbench: &Workbench,
+    session: &str,
+    tool: &str,
+    record: &ThreadRecord,
+    site: &Site,
+    url: &str,
+    mode: PermissionMode,
+) -> Result<Answered> {
+    let description = if mode == PermissionMode::Plan {
+        format!(
+            "Let the agent look at {} in the browser? It sees the pages as you are signed in there.",
+            named(site)
+        )
+    } else {
+        format!(
+            "Let the agent use {} in the browser? It sees the pages as you are signed in there, and it can click and \
+             type. It never types passwords, card numbers or IDs.",
+            named(site)
+        )
+    };
+    let mut suggestions = vec![for_session()];
+    if !record.summary.project_id.is_empty() {
+        suggestions.push(always(site));
+    }
+    let input = json!({"site": site.as_str(), "address": origin(url)});
+    let card = Card {
+        server: Server::Browser,
+        tool,
+        input: &input,
+        description,
+        suggestions,
+        asking: Asking::Site(site.clone()),
+    };
+    ask_person(workbench, session, card)
+        .await
+        .map_err(|error| error.message)
+}
+
+async fn ask_purchase(workbench: &Workbench, session: &str, tool: &str, args: &Value, site: &Site) -> Result<Answered> {
+    let (what, amount) = (said(args, "what"), said(args, "amount"));
+    let input = json!({"site": site.as_str(), "what": what, "amount": amount});
+    let card = Card {
+        server: Server::Browser,
+        tool,
+        input: &input,
+        description: purchase_question(site, what.as_deref(), amount.as_deref()),
+        suggestions: Vec::new(),
+        asking: Asking::Purchase,
+    };
+    ask_person(workbench, session, card)
+        .await
+        .map_err(|error| error.message)
+}
+
+/// Who the session's project keeps its sites for.
+fn project_key(workbench: &Workbench, record: &ThreadRecord) -> (String, String, String) {
+    let identity = workbench.inner.host.session_choice_identity().unwrap_or_default();
+    (workbench.config().scope, identity, record.summary.project_id.clone())
+}
+
+fn site_allowed(workbench: &Workbench, session: &str, record: &ThreadRecord, site: &Site) -> bool {
+    let (scope, identity, project) = project_key(workbench, record);
+    let key = ProjectKey {
+        scope: &scope,
+        identity: &identity,
+        project: &project,
+    };
+    workbench
+        .store()
+        .browser_site_allowed(session, &key, site.as_str())
+        .unwrap_or_else(|error| {
+            eprintln!("nexus-workbench: read the browser's sites: {error}");
+            false
+        })
+}
+
+/// The hosts the session's browser showed whose site has a yes, for the session or in `once`.
+fn allowed_hosts(workbench: &Workbench, session: &str, record: &ThreadRecord, once: &HashSet<Site>) -> Vec<String> {
+    let mut allowed: Vec<String> = hosts(workbench)
+        .seen(session)
+        .into_iter()
+        .filter(|host| {
+            site::site_of_host(host)
+                .is_some_and(|site| once.contains(&site) || site_allowed(workbench, session, record, &site))
+        })
+        .collect();
+    allowed.sort();
+    allowed
+}
+
+/// "Allow for this session" for `site` in session `session`, until its Stop.
+pub(crate) fn allow_for_session(workbench: &Workbench, session: &str, site: &Site) -> Result<()> {
+    workbench.store().allow_browser_site_for_session(session, site.as_str())
+}
+
+/// "Always allow in this project" for `site`, in the project of session `session`. A session with no project keeps it
+/// for the session.
+pub(crate) fn allow_for_project(workbench: &Workbench, session: &str, site: &Site) -> Result<()> {
+    let record = workbench.record(session)?;
+    if record.summary.project_id.is_empty() {
+        return allow_for_session(workbench, session, site);
+    }
+    let (scope, identity, project) = project_key(workbench, &record);
+    let key = ProjectKey {
+        scope: &scope,
+        identity: &identity,
+        project: &project,
+    };
+    workbench.store().allow_browser_site_for_project(&key, site.as_str())
+}
+
+/// Session `session` stopped: its sites end. The project's stay.
+pub(crate) fn end_sites(workbench: &Workbench, session: &str) {
+    hosts(workbench).end(session);
+    if let Err(error) = workbench.store().forget_browser_session_sites(session) {
+        eprintln!("nexus-workbench: forget the browser's sites: {error}");
     }
 }
 
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Every site the person allowed ends, for every session and project on this host: "Clear website data". How many
+/// there were.
+pub fn forget_sites(workbench: &Workbench) -> Result<usize> {
+    hosts(workbench).clear();
+    workbench.store().forget_browser_sites()
 }
 
 #[cfg(test)]

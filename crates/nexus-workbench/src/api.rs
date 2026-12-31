@@ -1636,7 +1636,7 @@ impl Api {
                 json(self.wb.session_start_overrides(a.clear))
             }
             // "Clear website data": every site the person let the agent's browser use ends.
-            "wb_browser_sites_forget" => json(self.wb.forget_browser_sites()),
+            "wb_browser_sites_forget" => json(crate::browser_routing::gate::forget_sites(&self.wb)),
             "wb_session_start_preference_set" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]

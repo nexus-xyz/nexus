@@ -85,13 +85,17 @@ pub(crate) enum Answered {
     Late,
 }
 
-/// The tools of Nexus's own servers that the person allowed for a session, by session id.
+/// What Nexus's asks keep for each session until the app quits: the tools of Nexus's own servers that the person
+/// allowed for a session, by session id, and the hosts its browser was seen on ([`browser_gate::Hosts`]).
 #[derive(Default)]
-pub(crate) struct Grants(Mutex<HashMap<String, HashSet<(Server, String)>>>);
+pub(crate) struct Grants {
+    tools: Mutex<HashMap<String, HashSet<(Server, String)>>>,
+    pub(crate) browser_hosts: browser_gate::Hosts,
+}
 
 impl Grants {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashSet<(Server, String)>>> {
-        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.tools.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
     fn allowed(&self, session: &str, server: Server, tool: &str) -> bool {
@@ -141,7 +145,7 @@ pub(crate) async fn gate(workbench: &Workbench, session: &str, server: Server, t
                 suggestions: vec![for_session()],
                 asking: Asking::Tool,
             };
-            match workbench.ask_person(session, card).await? {
+            match ask_person(workbench, session, card).await? {
                 Answered::Allowed => Ok(()),
                 Answered::Denied => Err(OrchError::new(
                     OrchCode::Declined,
@@ -160,23 +164,21 @@ pub(crate) async fn gate(workbench: &Workbench, session: &str, server: Server, t
     }
 }
 
-impl Workbench {
-    /// Opens `card` in the session's open approvals and waits for the person's answer, at most [`ASK_WAIT`]. The ask
-    /// closes when this call ends, answered or not.
-    pub(crate) async fn ask_person(&self, session: &str, card: Card<'_>) -> Orch<Answered> {
-        let (request, answer) = open(self, session, card)?;
-        let _open = Open {
-            workbench: self,
-            session,
-            request,
-        };
-        Ok(match tokio::time::timeout(ASK_WAIT, answer).await {
-            Ok(Ok(Decision::Allow | Decision::AllowSession)) => Answered::Allowed,
-            Ok(Ok(Decision::Deny | Decision::Expired)) => Answered::Denied,
-            Ok(Err(_)) => Answered::Ended,
-            Err(_) => Answered::Late,
-        })
-    }
+/// Opens `card` in the session's open approvals and waits for the person's answer, at most [`ASK_WAIT`]. The ask closes
+/// when this call ends, answered or not.
+pub(crate) async fn ask_person(workbench: &Workbench, session: &str, card: Card<'_>) -> Orch<Answered> {
+    let (request, answer) = open(workbench, session, card)?;
+    let _open = Open {
+        workbench,
+        session,
+        request,
+    };
+    Ok(match tokio::time::timeout(ASK_WAIT, answer).await {
+        Ok(Ok(Decision::Allow | Decision::AllowSession)) => Answered::Allowed,
+        Ok(Ok(Decision::Deny | Decision::Expired)) => Answered::Denied,
+        Ok(Err(_)) => Answered::Ended,
+        Err(_) => Answered::Late,
+    })
 }
 
 /// Opens the ask in the session's running agent: its request id, and its answer.
@@ -273,9 +275,9 @@ pub(crate) fn close(
             Asking::Tool => workbench.inner.tool_grants.allow(session, ask.server, &ask.tool),
             Asking::Site(site) => {
                 let kept = if browser_gate::for_project(remember) {
-                    workbench.allow_site_for_project(session, site)
+                    browser_gate::allow_for_project(workbench, session, site)
                 } else {
-                    workbench.allow_site_for_session(session, site)
+                    browser_gate::allow_for_session(workbench, session, site)
                 };
                 if let Err(error) = kept {
                     eprintln!("nexus-workbench: keep the browser's site: {error}");
