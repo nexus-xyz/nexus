@@ -272,6 +272,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      # The newest iPhone the runner has. It boots in the background while the steps below run, so the boot (about 90 s)
+      # overlaps the Simulator build. "Wait for the Simulator" boots it if this boot fails. The Simulator shares the
+      # runner's loopback, so Metro and the fake need no forwarding.
+      - name: Start a Simulator
+        id: simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl list devices available | grep "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/maestro"
+          nohup xcrun simctl boot "$udid" > "$RUNNER_TEMP/maestro/simulator-boot.log" 2>&1 &
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -333,15 +344,14 @@ jobs:
         env:
           FAKE_GATEWAY_KEY: nxk_aaaaaaaaaa
         run: nohup node apps/mobile/.maestro/test-gateway/fake-gateway.mjs 8787 > "$RUNNER_TEMP/maestro/fake-gateway.log" 2>&1 &
-      # The newest iPhone the runner has. The Simulator shares the runner's loopback, so Metro and the fake need no
-      # forwarding.
-      - name: Boot a Simulator and install the app
+      # `-b` boots the Simulator if "Start a Simulator" could not.
+      - name: Wait for the Simulator and install the app
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
         run: |
-          udid=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
-          xcrun simctl list devices available | grep "$udid"
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" apps/mobile/build/Nexus.app
+          cat "$RUNNER_TEMP/maestro/simulator-boot.log" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" apps/mobile/build/Nexus.app
       - name: Run the flows
         env:
           IOS_APP: apps/mobile/build/Nexus.app
