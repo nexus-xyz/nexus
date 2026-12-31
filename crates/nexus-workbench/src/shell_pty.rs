@@ -239,6 +239,15 @@ impl Shells {
         busy.into_iter().map(claim).collect()
     }
 
+    /// The session of the open shell that leads the Linux session `leader`. None for no such shell, and for a project's
+    /// shell, which belongs to no session.
+    pub fn session_led_by(&self, leader: u32) -> Option<String> {
+        let open = self.open.lock().ok()?;
+        open.values()
+            .find(|pty| pty.pid() == Some(leader))
+            .and_then(|pty| pty.session.clone())
+    }
+
     /// Opens a shell in `folder`; its id.
     pub fn open(&self, folder: PathBuf, args: &OpenArgs) -> Result<String> {
         self.opened(folder, args).map(|(id, _)| id)

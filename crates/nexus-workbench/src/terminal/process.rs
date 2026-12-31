@@ -89,6 +89,9 @@ const PASSED: &[&str] = &[
     "KDE_SESSION_VERSION",
     "KDE_FULL_SESSION",
     "DESKTOP_SESSION",
+    // The browser a command opens a link in. On a cloud machine it is nexus-host's shim, which opens the link in the
+    // person's Nexus app.
+    "BROWSER",
     "GPG_TTY",
     "GNUPGHOME",
     // The person's pager: a command they wrote keeps it; an agent's gets [`NO_PAGER`] instead.

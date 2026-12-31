@@ -1690,7 +1690,7 @@ A cloud session does not see the person's computer. So an app sends a copy of th
 ## Requests to an app
 
 Some tools need a screen and a person. An app offers that work in its hello `features`:
-`browser`, `secret`, `window` and `consent`.
+`browser`, `secret`, `window`, `consent` and `signIn`.
 
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
   `available` is false while no connected app offers a required feature. A long list comes in pages.
@@ -1710,7 +1710,7 @@ A `secret` or `consent` request waits for a person, so it is also an open prompt
 - After an `error`, the prompt closes with `deny` and the message `ui_failed`. After the wait, the message is
   `ui_unavailable`.
 
-A `browser` or `window` request waits for no person. The app does the work by itself:
+A `browser`, `window` or `signIn` request waits for no person. The app does the work by itself:
 
 - It opens no prompt and stores no event. The session stays at work, and nothing says that it needs the person.
 - The app says no with `error`. `answerSessionPrompt` gets `prompt_not_open`.
@@ -1753,6 +1753,21 @@ The interface commands work on the theme that the window wears:
   Otherwise it changes nothing.
 - The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
   Its change is 64 KiB at most.
+
+A `signIn` request opens a page that a command on the engine's machine asks for, such as a CLI's sign-in:
+
+- The engine asks the person first when an agent's command asks. The app gets the request only after that.
+- The request waits for no running agent. A command that the person runs can send it.
+- `open` has `args` `{id, url, site, callback}`. The app opens `url` in a new tab of `session`, and answers `{}`.
+  The tab is the person's: the agent's browser tools do not list, read or drive it.
+- `callback` is `{port, path}` or `null`. It is the loopback `redirect_uri` of the link, on the engine's machine.
+- `callback` has `args` `{id}`. The app waits for the tab's request to `http://localhost:{port}` at `path` or under it.
+  It does not load that request. It answers `{method, url, body?, contentType?}`: the request as the tab made it.
+  It answers with `error` when the tab closes first.
+- The engine sends that request to the port on its machine.
+- `result` has `args` `{id, status, location?, error?}`: how the command's server answered.
+  The app shows the outcome in the tab. When `location` is set, the tab goes there.
+- With no app that offers `signIn`, the engine opens nothing. The command prints its link.
 
 ## Errors
 

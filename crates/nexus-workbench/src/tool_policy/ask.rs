@@ -53,6 +53,9 @@ pub(crate) enum Asking {
     Site(Site),
     /// One purchase in the browser. It is never kept.
     Purchase,
+    /// A page that a command the agent ran opens in the person's own tab, such as a sign-in
+    /// ([`crate::browser_routing::sign_in`]). It is never kept.
+    SignIn,
 }
 
 /// One open ask, in the run's open approvals ([`Asked`]): the tool it is about, what it asks, and where the person's
@@ -283,7 +286,7 @@ pub(crate) fn close(
                     eprintln!("nexus-workbench: keep the browser's site: {error}");
                 }
             }
-            Asking::Purchase => {}
+            Asking::Purchase | Asking::SignIn => {}
         }
     }
     // The call goes on even if the log could not take the line.
@@ -302,7 +305,8 @@ pub(crate) fn close(
 
 /// Settles Nexus's asks open in the run of `live` by its gate in `mode`, the session's new mode
 /// ([`super::dispatch_gate`], [`browser_gate::site_gate`]): a call that runs now is allowed once, one that is refused
-/// now is denied, and one that still asks waits. A purchase always waits for the person.
+/// now is denied, and one that still asks waits. A purchase always waits for the person, and so does a sign-in page,
+/// unless the new mode is Plan.
 pub(crate) fn settle(workbench: &Workbench, session: &str, live: &Live, mode: PermissionMode) -> Result<()> {
     let settled: Vec<(String, Decision)> = live
         .state()
@@ -314,6 +318,7 @@ pub(crate) fn settle(workbench: &Workbench, session: &str, live: &Live, mode: Pe
                 Asking::Tool => dispatch_gate(mode, ask.server, &ask.tool),
                 Asking::Site(_) => browser_gate::site_gate(mode, &ask.tool),
                 Asking::Purchase => Gate::Ask,
+                Asking::SignIn => super::gate(mode, super::Level::PersonOnly),
             };
             match gate {
                 Gate::Run => Some((id.clone(), Decision::Allow)),
