@@ -39,7 +39,28 @@ fn elsewhere(place: Place) -> Elsewhere {
         status: Some("running".into()),
         project: None,
         place,
+        said: None,
     }
+}
+
+#[test]
+fn a_cloud_session_read_from_gateway_gives_its_last_exchanges_instead() {
+    let session = Elsewhere {
+        said: Some(vec![
+            ("Port it".into(), Some("Ported.".into())),
+            ("Test it".into(), None),
+        ]),
+        ..elsewhere(Place::Cloud)
+    };
+    let entry = elsewhere_entry(&session, Some(Reach::Unreachable));
+    assert!(
+        entry.ends_with(
+            "Status: running\nIts last 2 exchange(s), oldest first:\nPerson: Port it\nAgent: Ported.\n\
+             Person: Test it\nAgent: (no answer yet)\n</session>"
+        ),
+        "{entry}"
+    );
+    assert!(!entry.contains("stays on") && !entry.contains("inbox_send"), "{entry}");
 }
 
 #[test]

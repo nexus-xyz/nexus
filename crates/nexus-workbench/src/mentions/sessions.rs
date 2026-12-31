@@ -4,7 +4,7 @@
 //! (`direct`, `held` or `none`, by the checks a send makes). When the agent can message the session, the entry's last
 //! line says how: agents already message sessions with `inbox_send`, so this needs no tool of its own.
 
-use super::{attribute, escape};
+use super::{attribute, escape, exchange_lines};
 
 /// Where a mentioned session runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,9 +87,11 @@ pub struct Elsewhere {
     pub status: Option<String>,
     pub project: Option<String>,
     pub place: Place,
+    /// Its last exchanges, when Gateway's copy of its history was read. None: the app holds none of its conversation.
+    pub said: Option<Vec<(String, Option<String>)>>,
 }
 
-/// The entry of a session elsewhere: its title and state, and where its conversation stays.
+/// The entry of a session elsewhere: its title and state, and its last exchanges or where its conversation stays.
 pub fn elsewhere_entry(session: &Elsewhere, reach: Option<Reach>) -> String {
     let mut lines = vec![format!("Title: {}", session.title)];
     if let Some(agent) = &session.agent {
@@ -101,10 +103,13 @@ pub fn elsewhere_entry(session: &Elsewhere, reach: Option<Reach>) -> String {
     if let Some(project) = &session.project {
         lines.push(format!("Project: {project}"));
     }
-    lines.push(match session.place {
-        Place::Cloud => "Its conversation stays on its cloud machine: this computer does not hold it.".into(),
-        _ => "Its conversation stays on that computer: this computer does not hold it.".into(),
-    });
+    match (&session.said, &session.place) {
+        (Some(said), _) => lines.extend(exchange_lines(said)),
+        (None, Place::Cloud) => {
+            lines.push("Its conversation stays on its cloud machine: this computer does not hold it.".into())
+        }
+        (None, _) => lines.push("Its conversation stays on that computer: this computer does not hold it.".into()),
+    }
     lines.extend(reach_line(&session.id, reach));
     format!(
         "{}\n{}\n</session>",

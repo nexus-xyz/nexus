@@ -1,26 +1,41 @@
 //! A session that a message mentions, as the agent that gets the message sees it ([`crate::mentions`]): what the app
 //! knows of it, where it runs, and whether that agent can message it. Reach comes from the checks a send makes
-//! ([`Workbench::reach`], [`Workbench::cloud_child_reach`]), so the entry and a send cannot disagree.
+//! ([`Workbench::reach`], [`Workbench::cloud_child_reach`]), so the entry and a send cannot disagree. A cloud session
+//! this computer does not know is read from Gateway ([`gateway`]).
 
 use super::cloud::CloudChild;
 use super::mesh::{self, DirectoryEntry};
 use crate::Workbench;
 use crate::event::ThreadSummary;
-use crate::mentions::{self, Elsewhere, Place, Reach};
+use crate::mentions::{self, Elsewhere, Place, Reach, SessionLink};
+
+mod gateway;
+
+pub(crate) use gateway::entries;
 
 /// What `where` says for a session elsewhere whose computer the directory does not name.
 const ANOTHER_COMPUTER: &str = "another computer";
 
-/// The entry of mentioned session `id`, from `threads` (this computer's store), its cloud children, or the session
-/// mesh's directory as last read. `caller`: the session that gets the message. It is None before that session exists,
-/// and then the entry says nothing of reach.
-pub(crate) fn entry(wb: &Workbench, id: &str, caller: Option<&str>, threads: &[ThreadSummary]) -> String {
+/// What this computer alone knows of a mentioned session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// Its entry.
+    Entry(String),
+    /// Nothing, so Gateway may know it. The agent's reach to it, as an entry would say.
+    Unknown(Option<Reach>),
+}
+
+/// What this computer knows of mentioned session `link`, from `threads` (this computer's store), its cloud children,
+/// or the session mesh's directory as last read. `caller`: the session that gets the message. It is None before that
+/// session exists, and then the entry says nothing of reach.
+pub(crate) fn entry(wb: &Workbench, link: &SessionLink, caller: Option<&str>, threads: &[ThreadSummary]) -> Known {
+    let id = link.id.as_str();
     if let Some(thread) = threads.iter().find(|thread| thread.id == id) {
         let Ok(events) = wb.events(id, 0) else {
-            return mentions::missing_session(id);
+            return Known::Entry(mentions::missing_session(id, link.title.as_deref()));
         };
         let reach = caller.map(|caller| reach_of(wb.reach(caller, id).is_ok(), None));
-        return mentions::session_entry(thread, &events, reach);
+        return Known::Entry(mentions::session_entry(thread, &events, reach));
     }
     let child = wb
         .reader()
@@ -36,8 +51,8 @@ pub(crate) fn entry(wb: &Workbench, id: &str, caller: Option<&str>, threads: &[T
         ),
     });
     match elsewhere(id, child, listed) {
-        Some(session) => mentions::elsewhere_entry(&session, reach),
-        None => mentions::missing_session(id),
+        Some(session) => Known::Entry(mentions::elsewhere_entry(&session, reach)),
+        None => Known::Unknown(reach),
     }
 }
 
@@ -75,6 +90,7 @@ fn elsewhere(id: &str, child: Option<CloudChild>, listed: Option<DirectoryEntry>
         status,
         project: project.or_else(|| child.and_then(|child| child.repo)),
         place,
+        said: None,
     })
 }
 
