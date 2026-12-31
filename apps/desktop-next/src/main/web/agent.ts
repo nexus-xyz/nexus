@@ -89,7 +89,7 @@ export class Agent {
     }
     const still = async () => {
       check()
-      while (this.browser.agent.paused && !over.aborted)
+      while (this.browser.agent.paused && !over.aborted && epoch === this.#epoch)
         await new Promise<void>((resolve) => {
           this.#resume.add(resolve)
           over.addEventListener('abort', () => resolve(), { once: true })
@@ -266,6 +266,7 @@ export class Agent {
       // What runs now stops, and the next call waits for the person.
       this.#epoch++
       agent.paused = true
+      this.#go()
     } else if (say === 'stop') {
       this.revoke()
       log('info', 'the person stopped the agent from the Browser')
