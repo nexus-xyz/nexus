@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { artOf, findGrid, NoGrid, type Picture, rebuild } from './grid'
+import { artOf, findGrid, type Picture, rebuild } from './grid'
 
 /** A small random generator, the same each run. */
 function random(seed: number) {
@@ -87,31 +87,41 @@ describe('the art of a chosen picture', () => {
     const small = art(70, 66, 4)
     expect(artOf(upscale(small, 5.5))).toMatchObject({ art: { width: 70, height: 66 } })
     expect(artOf(upscale(small, 5.5)).period).toBeCloseTo(5.5, 1)
-    expect(artOf(small)).toEqual({ art: small, period: null })
+    expect(artOf(small)).toEqual({ art: small, period: null, guessed: false })
   })
   it('must end within a background’s size, else the person picks another', () => {
     expect(() => artOf(upscale(art(40, 30), 5.5))).toThrow(/40×30 art pixels once rebuilt on a 5\.\d+-pixel grid\. A background is at least 64×64/)
-    expect(() => artOf(art(600, 120), 1)).toThrow('A background is at most 512×288')
     expect(() => artOf(art(40, 30))).toThrow('A background is at least 64×64')
+    // Too wide to rebuild at 256 art pixels and stay 64 high.
+    expect(() => artOf(art(2000, 60))).toThrow('A background is at least 64×64')
   })
-  it('asks how big an art pixel is when no grid can be found in a picture too big as it is, and rebuilds on that', () => {
-    // Blocks 3 to 8 pixels wide at random, 5.5 on average: no grid to find, as in a picture a model drew.
-    const next = random(5)
-    const small = art(100, 70, 6)
-    const cuts = (n: number) => Array.from({ length: n }, () => 3 + Math.floor(next() * 6)).reduce<number[]>((all, w) => [...all, (all.at(-1) ?? 0) + w], [])
-    const [xs, ys] = [cuts(100), cuts(70)]
-    const [w, h] = [xs.at(-1)!, ys.at(-1)!]
-    const uneven: Picture = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        const at = (ys.findIndex((end) => y < end) * 100 + xs.findIndex((end) => x < end)) * 4
-        uneven.data.set([...small.data.subarray(at, at + 3), 255], (y * w + x) * 4)
-      }
-    expect(findGrid(uneven)).toBeNull()
-    expect(() => artOf(uneven)).toThrow(NoGrid)
-    const { art: rebuilt, period } = artOf(uneven, 5.5)
-    expect(period).toBe(5.5)
-    expect(Math.abs(rebuilt.width - w / 5.5)).toBeLessThanOrEqual(1)
-    expect(Math.abs(rebuilt.height - h / 5.5)).toBeLessThanOrEqual(1)
+  it('is rebuilt at about 256 art pixels wide, never asking, when no grid can be found in a picture too big as it is', () => {
+    // Blocks 3 to 8 pixels at random: no grid to find, as in a picture a model drew.
+    const uneven = (columns: number, rows: number, widths: number[], seed: number) => {
+      const next = random(seed)
+      const small = art(columns, rows, seed)
+      const cuts = (n: number) => Array.from({ length: n }, () => widths[Math.floor(next() * widths.length)]!).reduce<number[]>((all, w) => [...all, (all.at(-1) ?? 0) + w], [])
+      const [xs, ys] = [cuts(columns), cuts(rows)]
+      const [w, h] = [xs.at(-1)!, ys.at(-1)!]
+      const picture: Picture = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const at = (ys.findIndex((end) => y < end) * columns + xs.findIndex((end) => x < end)) * 4
+          picture.data.set([...small.data.subarray(at, at + 3), 255], (y * w + x) * 4)
+        }
+      return picture
+    }
+    const wild = uneven(100, 70, [3, 4, 5, 6, 7, 8], 5)
+    expect(findGrid(wild)).toBeNull()
+    const guessed = artOf(wild)
+    expect(guessed).toMatchObject({ guessed: true, art: { width: 256 } })
+    expect(Math.abs(guessed.art.height - (wild.height * 256) / wild.width)).toBeLessThanOrEqual(1)
+    // Blocks of 5 and 6, 5.5 on average, over 1408 by about 770 pixels: 256 art pixels wide, as the model drew it.
+    const model = uneven(256, 140, [5, 6], 8)
+    const rebuilt = artOf(model).art
+    expect(Math.abs(rebuilt.width - 256)).toBeLessThanOrEqual(1)
+    expect(Math.abs(rebuilt.height - (model.height * 256) / model.width)).toBeLessThanOrEqual(1)
+    // A tall one is rebuilt to fit the height.
+    expect(artOf(uneven(60, 160, [3, 4, 5, 6, 7, 8], 9)).art.height).toBeLessThanOrEqual(288)
   })
 })

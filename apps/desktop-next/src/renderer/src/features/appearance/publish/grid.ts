@@ -155,21 +155,24 @@ export function rebuild(picture: Picture, grid: Grid): Picture {
 /** Whether `width` by `height` art pixels are within the bounds a background keeps. */
 export const fits = (width: number, height: number) => width >= SIZE.minimum && height >= SIZE.minimum && width <= SIZE.width && height <= SIZE.height
 
-/** A picture too big for a background, with no grid that could be found: the person may say how big an art pixel is. */
-export class NoGrid extends Error {}
+/** How many art pixels wide a picture with no grid to find is rebuilt: what pixel art of a window's background has. */
+export const GUESSED_WIDTH = 256
 
 /**
- * The art of a picture the person chose: rebuilt on its grid when it is pixel art drawn bigger (on a grid of `period`
- * when the person says so; 1 keeps it as it is), else as it is. Throws in words when it does not end within a
- * background's bounds: a `NoGrid` when no grid was found or given.
+ * The art of a picture the person chose: rebuilt on its grid when it is pixel art drawn bigger, else as it is when it
+ * is within a background's bounds. A larger picture whose grid can't be found (one a model drew on an uneven grid, or
+ * soft) is rebuilt on cells of its width over `GUESSED_WIDTH`, or larger if it is tall, so that it fits: the person is
+ * never asked for a pixel size. Throws in words when the art does not end within the bounds.
  */
-export function artOf(picture: Picture, period?: number): { art: Picture; period: number | null } {
-  const grid = period === undefined ? findGrid(picture) : period > 1 ? gridAt(picture, period) : null
+export function artOf(picture: Picture): { art: Picture; period: number | null; guessed: boolean } {
+  const found = findGrid(picture)
+  const guessed = !found && (picture.width > SIZE.width || picture.height > SIZE.height)
+    ? gridAt(picture, Math.max(picture.width / GUESSED_WIDTH, picture.height / SIZE.height))
+    : null
+  const grid = found ?? guessed
   const art = grid ? rebuild(picture, grid) : picture
-  if (fits(art.width, art.height)) return { art, period: grid?.period ?? null }
-  if (!grid && period === undefined && art.width >= SIZE.minimum && art.height >= SIZE.minimum)
-    throw new NoGrid(`This picture is ${art.width}×${art.height} pixels, and Nexus couldn't find a pixel grid in it. If it is pixel art drawn bigger, say how many pixels wide one art pixel is.`)
-  const found = grid ? ` once rebuilt on a ${Math.round(grid.period * 100) / 100}-pixel grid` : ''
+  if (fits(art.width, art.height)) return { art, period: grid?.period ?? null, guessed: !!guessed }
+  const rebuilt = grid ? ` once rebuilt on a ${Math.round(grid.period * 100) / 100}-pixel grid` : ''
   const want = art.width < SIZE.minimum || art.height < SIZE.minimum ? `at least ${SIZE.minimum}×${SIZE.minimum}` : `at most ${SIZE.width}×${SIZE.height}`
-  throw new Error(`This picture is ${art.width}×${art.height} art pixels${found}. A background is ${want}: choose a smaller or cleaner picture.`)
+  throw new Error(`This picture is ${art.width}×${art.height} art pixels${rebuilt}. A background is ${want}: choose another picture.`)
 }

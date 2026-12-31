@@ -26,9 +26,7 @@ const UPLOAD: Record<string, string> = {
 }
 function uploading(error: unknown) {
   const words = UPLOAD[code(error) ?? '']
-  if (words) return new Error(words, { cause: error })
-  if (status(error) === 404) return new Error("This Nexus server can't keep theme backgrounds yet.", { cause: error })
-  return error
+  return words ? new Error(words, { cause: error }) : error
 }
 
 /** Base64 as bytes. */
@@ -59,6 +57,8 @@ export default defineRest<'colours'>({
     try {
       answer = obj(await rest.upload('/v1/profile/assets', bytesOf(png), 'image/png'))
     } catch (error) {
+      // A Gateway that keeps no pictures yet: the caller keeps them on this computer.
+      if (status(error) === 404 && !UPLOAD[code(error) ?? '']) return null
       throw uploading(error)
     }
     const [asset, width, height] = [str(answer.asset), num(answer.width), num(answer.height)]

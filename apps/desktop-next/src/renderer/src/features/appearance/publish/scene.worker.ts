@@ -1,13 +1,16 @@
-import { artOf, NoGrid, type Picture } from './grid'
+import { artOf, type Picture } from './grid'
 import { makeMask } from './mask'
 
 // The heavy part of a theme's background, away from the page: the chosen PNG decoded, rebuilt on its pixel grid and
-// its mask made, both written as PNG again. Pictures go back as base64, which is how they are shown and uploaded.
+// its mask made, both written as PNG again. Pictures go back as base64, which is how they are kept, shown and uploaded,
+// each with the SHA-256 of its bytes.
 
-/** `period`: how many picture pixels one art pixel is, when the person says so (1: as it is). */
-export type Ask = { kind: 'scene'; bytes: ArrayBuffer; period?: number } | { kind: 'mask'; bytes: ArrayBuffer; size: [number, number] }
-/** `noGrid`: no pixel grid was found in a picture too big as it is; the person may say how big an art pixel is. */
-export type Said = { ok: false; problem: string; noGrid?: boolean } | { ok: true; kind: 'scene'; scene: string; mask: string; size: [number, number]; horizon: number; sky: string[]; period: number | null } | { ok: true; kind: 'mask'; mask: string }
+export type Ask = { bytes: ArrayBuffer }
+export interface Png {
+  png: string
+  hash: string
+}
+export type Said = { ok: false; problem: string } | { ok: true; scene: Png; mask: Png; size: [number, number]; horizon: number; sky: string[] }
 
 /** The most a background's PNG may be: Gateway keeps about 1 MB. */
 const MAX_PNG = 1_000_000
@@ -33,8 +36,8 @@ async function decode(bytes: ArrayBuffer): Promise<Picture> {
   return { width: canvas.width, height: canvas.height, data }
 }
 
-/** `picture` as an opaque PNG, in base64. */
-async function encode({ width, height, data }: Picture): Promise<string> {
+/** `picture` as an opaque PNG, in base64, and its hash. */
+async function encode({ width, height, data }: Picture): Promise<Png> {
   const solid = new Uint8ClampedArray(data)
   for (let at = 3; at < solid.length; at += 4) solid[at] = 255
   const canvas = new OffscreenCanvas(width, height)
@@ -43,24 +46,19 @@ async function encode({ width, height, data }: Picture): Promise<string> {
   if (bytes.length > MAX_PNG) throw new Error('This picture is over 1 MB as a PNG. Choose a simpler one.')
   let text = ''
   for (let at = 0; at < bytes.length; at += 32_768) text += String.fromCharCode(...bytes.subarray(at, at + 32_768))
-  return btoa(text)
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return { png: btoa(text), hash }
 }
 
-async function answer(ask: Ask): Promise<Said> {
-  const picture = await decode(ask.bytes)
-  if (ask.kind === 'mask') {
-    const [w, h] = ask.size
-    if (picture.width !== w || picture.height !== h) throw new Error(`A mask is the size of its scene: ${w}×${h} pixels. This one is ${picture.width}×${picture.height}.`)
-    return { ok: true, kind: 'mask', mask: await encode(picture) }
-  }
-  const { art, period } = artOf(picture, ask.period)
+async function answer({ bytes }: Ask): Promise<Said> {
+  const { art } = artOf(await decode(bytes))
   const { mask, horizon, sky } = makeMask(art)
-  return { ok: true, kind: 'scene', scene: await encode(art), mask: await encode(mask), size: [art.width, art.height], horizon, sky, period }
+  return { ok: true, scene: await encode(art), mask: await encode(mask), size: [art.width, art.height], horizon, sky }
 }
 
 self.onmessage = ({ data }: MessageEvent<Ask>) => {
   answer(data).then(
     (said) => postMessage(said),
-    (error: unknown) => postMessage({ ok: false, problem: error instanceof Error ? error.message : "Couldn't read this picture.", noGrid: error instanceof NoGrid } satisfies Said),
+    (error: unknown) => postMessage({ ok: false, problem: error instanceof Error ? error.message : "Couldn't read this picture." } satisfies Said),
   )
 }

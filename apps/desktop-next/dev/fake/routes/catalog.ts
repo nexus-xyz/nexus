@@ -154,7 +154,7 @@ function asset(body: unknown) {
 }
 /** A theme's manifest as the catalog takes it: colours, and a background whose pictures Gateway has. */
 function themeManifest(world: World, manifest: { light?: object; dark?: object; background?: { scene?: unknown; mask?: unknown } } | undefined) {
-  only(manifest, ['light', 'dark', 'background'])
+  only(manifest, ['light', 'dark', 'layout', 'background'])
   if (!manifest?.light && !manifest?.dark) throw invalid('a theme has light or dark colors')
   for (const ref of manifest.background ? [manifest.background.scene, manifest.background.mask] : []) {
     const hash = typeof ref === 'string' && /^sha256:[0-9a-f]{64}$/.test(ref) ? ref.slice(7) : ''

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { loadScenePictures } from '@/features/backgrounds'
 import { confirm, Row, Section, useSave } from '@/features/settings'
 import { useStanding } from '@/models/account'
 import { navigate } from '@/models/navigation'
@@ -7,7 +8,7 @@ import { openOverlay } from '@/models/overlay'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
-import { chosenPalette, nexusColours } from './chosenPalette'
+import { chosenPalette, nexusColours, ownBackgrounds, withOwnBackground } from './chosenPalette'
 import { BUILT_IN, manifest, readPalette, refusal } from './palette'
 import { askBeforeWearing } from './themeLayout'
 
@@ -27,11 +28,15 @@ function AccountColours() {
   const { data, isError, isFetching, refetch } = useQuery({ queryKey, queryFn: () => call('colours.read') })
   const save = useSave()
   const nexusHere = nexusColours((s) => s.on === true)
+  const own = ownBackgrounds()
   useEffect(() => {
     if (!data || nexusHere) return
-    // As it came, layout too: apply() checks it again each time, and wears it only when the rules accept it.
-    chosenPalette.put('current', [...BUILT_IN, ...data.imported].find((entry) => entry.id === data.selected)?.theme)
-  }, [data, nexusHere])
+    // As it came, layout too: apply() checks it again each time, and wears it only when the rules accept it. With the
+    // background this device keeps for it while the account can't (chosenPalette.ts).
+    const entry = [...BUILT_IN, ...data.imported].find((one) => one.id === data.selected)
+    chosenPalette.put('current', entry && withOwnBackground(entry.id, entry.theme))
+  }, [data, nexusHere, own])
+  const picture = useRef<HTMLInputElement>(null)
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
   if (!data) return (
@@ -45,8 +50,18 @@ function AccountColours() {
   )
   const themes = [...BUILT_IN, ...data.imported]
   /** One that the person brought: only that can be published or removed. */
-  const current = data.imported.find((entry) => entry.id === data.selected)
+  const imported = data.imported.find((entry) => entry.id === data.selected)
+  // As it is worn: its background too, where this device keeps it.
+  const current = imported && { id: imported.id, theme: withOwnBackground(imported.id, imported.theme) }
   const refused = current && refusal(current.theme)
+  // A background for the person's own theme, made once from a picture (publish/background.ts), or none.
+  const setBackground = (chosen: File | null) => current && save.save(async () => {
+    const [{ pictureAsBackground, saveBackground }, held] = await Promise.all([import('./publish/background'), loadScenePictures()])
+    const done = chosen ? await pictureAsBackground(chosen, { call, held, choices: data, id: current.id }) : await saveBackground(call, data, current.id, undefined)
+    ownBackgrounds.put(current.id, done.local)
+    nexusColours.put('on', undefined)
+    cache.setQueryData(queryKey, done.choices)
+  })
   // Answers whether the theme was saved: a failed save shows in the row.
   const wear = (selected: string, imported: Choices['imported']) => save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
@@ -104,6 +119,15 @@ function AccountColours() {
             cache.setQueryData(queryKey, result)
           },
         })}>Remove</Button>
+      </Row>}
+      {current && <Row label="Background" hint={current.theme.background === undefined ? 'A PNG of pixel art, drawn and animated behind New session.' : 'Drawn behind New session, and published with the theme.'}>
+        <input ref={picture} type="file" accept="image/png" className="hidden" aria-label="Background picture" onChange={(e) => {
+          const chosen = e.target.files?.[0]
+          e.target.value = ''
+          if (chosen) void setBackground(chosen)
+        }} />
+        {current.theme.background !== undefined && <Button size="sm" disabled={save.busy} onClick={() => void setBackground(null)}>Remove</Button>}
+        <Button size="sm" loading={save.busy} disabled={save.busy} onClick={() => picture.current?.click()}>{current.theme.background === undefined ? 'Use a picture as background…' : 'Use another picture…'}</Button>
       </Row>}
     </Section>
   )

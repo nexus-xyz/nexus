@@ -5,41 +5,56 @@ import type { Palette } from '@shared/rest/colours'
 import type { call as platformCall } from '@/services/platform'
 import { manifest } from '../palette'
 
-/** A background made ready to publish: its two PNGs in base64 and the numbers the person set. */
-export interface Ready {
-  scene: string
-  mask: string
-  size: [number, number]
-  horizon: number
-  sky: string[]
-  clouds: number
-  wind: number
+/** `call` of services/platform, or a test's own. */
+export type Call = typeof platformCall
+
+/** The pictures this device holds, by hash (backgrounds/pixel/pictures.ts): the PNG in base64, `sent` once Gateway has it. */
+export interface Held {
+  getState(): Readonly<Record<string, { png: string; sent?: boolean } | undefined>>
+  put(hash: string, value: { png: string; sent?: boolean } | undefined): void
 }
 
-/** `call` of services/platform, or a test's own. */
-type Call = typeof platformCall
+const UNKEPT = "This Nexus server can't keep theme backgrounds yet."
+const hashOf = (ref: string) => ref.slice('sha256:'.length)
 
-/** Keeps one picture on Gateway: its reference, once Gateway says it is the size the scene says. */
-async function keep(call: Call, png: string, [w, h]: [number, number]) {
-  const { asset, width, height } = await call('colours.asset', { png })
-  if (width !== w || height !== h) throw new Error(`Nexus kept this picture at ${width}×${height} pixels, not ${w}×${h}. Choose it again.`)
-  return asset
+/**
+ * Uploads one picture of a scene: its reference as Gateway stores it, once Gateway says it is the size the scene says.
+ * Null when this Gateway keeps no pictures yet. The same picture again answers the same reference.
+ */
+export async function upload(call: Call, png: string, [w, h]: readonly [number, number]): Promise<`sha256:${string}` | null> {
+  const kept = await call('colours.asset', { png })
+  if (!kept) return null
+  if (kept.width !== w || kept.height !== h) throw new Error(`Nexus kept a picture of this background at ${kept.width}×${kept.height} pixels, not ${w}×${h}.`)
+  return kept.asset
+}
+
+/** The theme's background as the rules read it, or null. */
+export function backgroundOf(theme: Palette): Background | null {
+  if (theme.background === undefined) return null
+  const read = parseBackground(theme.background as Json)
+  return read instanceof Refusal ? null : read
 }
 
 /**
- * Publishes the person's theme `entry` to the catalog, with `background` when there is one: its scene and mask are
- * uploaded first, then the manifest names them by their reference. A theme that already has a background (its
- * pictures are on Gateway) keeps it when no other is given. Throws in words, Gateway's refusals too.
+ * Publishes the theme the person wears, as it is: its colours, layout and background. A picture of the background that
+ * this device holds and Gateway doesn't have yet is uploaded first; one this device doesn't hold is already on
+ * Gateway. Throws in words, Gateway's refusals too.
  */
-export async function publishTheme(call: Call, entry: { id: string; theme: Palette }, background?: Ready): Promise<{ handle: string; slug: string }> {
-  const colours = manifest(entry.theme)
-  const own = entry.theme.background === undefined ? null : parseBackground(entry.theme.background as Json)
-  let scene: Background | null = own instanceof Refusal ? null : own
-  if (background) {
-    const { size, horizon, sky, clouds, wind } = background
-    const art = await keep(call, background.scene, size)
-    const mask = await keep(call, background.mask, size)
-    scene = { scene: art, mask, size, horizon, sky, clouds, wind }
+export async function publishTheme(call: Call, entry: { id: string; theme: Palette }, held: Held): Promise<{ handle: string; slug: string }> {
+  let scene = backgroundOf(entry.theme)
+  if (scene) {
+    const refs = [scene.scene, scene.mask]
+    for (const [at, ref] of refs.entries()) {
+      const own = held.getState()[hashOf(ref)]
+      if (!own || own.sent) continue
+      const asset = await upload(call, own.png, scene.size)
+      if (!asset) throw new Error(UNKEPT)
+      held.put(hashOf(asset), { png: own.png, sent: true })
+      refs[at] = asset
+    }
+    scene = { ...scene, scene: refs[0]!, mask: refs[1]! }
   }
-  return call('colours.publish', { slug: entry.id, title: entry.theme.name, summary: entry.theme.description || entry.theme.name, manifest: { ...colours, ...(scene && { background: backgroundJson(scene) }) } })
+  const layout = entry.theme.layout === undefined ? {} : { layout: entry.theme.layout }
+  const published = { ...manifest(entry.theme), ...layout, ...(scene && { background: backgroundJson(scene) }) }
+  return call('colours.publish', { slug: entry.id, title: entry.theme.name, summary: entry.theme.description || entry.theme.name, manifest: published })
 }

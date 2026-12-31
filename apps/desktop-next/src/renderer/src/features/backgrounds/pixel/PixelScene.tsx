@@ -5,8 +5,11 @@ import type { PixelSceneBackground } from './scene'
 import { FRAGMENT, K, rgb, VERTEX } from './shader'
 
 const FPS = 60
-/** The canvas is at most this wide: art pixels are several screen pixels wide long before. */
-const MAX_WIDTH = 2048
+/**
+ * The canvas is at most this wide. Up to it, a canvas pixel is a CSS pixel, so art pixels keep whole, even edges on an
+ * ultrawide window too; past it the canvas is drawn bigger, still without smoothing.
+ */
+const MAX_WIDTH = 3840
 
 /** An image's pixels, one RGBA word each, or null when it is not `w` by `h`. */
 async function pixelsOf(src: string, w: number, h: number): Promise<Uint32Array | null> {

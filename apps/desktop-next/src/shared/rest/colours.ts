@@ -21,8 +21,11 @@ declare module './api' {
     'colours.read': { params: void; result: Choices | null }
     'colours.save': { params: Choices; result: Choices }
     'colours.publish': { params: { slug: string; title: string; summary: string; manifest: object }; result: { handle: string; slug: string } }
-    /** Keeps a picture of a theme's background (`png`: the PNG's bytes in base64) and answers its reference, as Gateway stores it. */
-    'colours.asset': { params: { png: string }; result: { asset: `sha256:${string}`; width: number; height: number } }
+    /**
+     * Keeps a picture of a theme's background (`png`: the PNG's bytes in base64) and answers its reference, as Gateway
+     * stores it; the same picture again answers the same reference. Null: this Gateway keeps no pictures yet.
+     */
+    'colours.asset': { params: { png: string }; result: { asset: `sha256:${string}`; width: number; height: number } | null }
   }
 }
 
