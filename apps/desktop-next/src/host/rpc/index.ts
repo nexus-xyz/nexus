@@ -29,6 +29,7 @@ const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
   'local.folderGone': ({ project }, { local }) => goneFolder((call, args) => local.v1(call, args), project),
   'local.trustFolder': async ({ project, trusted }, { local }) => void (await local.v1('wb_project_claude_trust_set', { projectId: project, trusted })),
   'local.shareMemory': async ({ project, sharing }, { local }) => void (await local.v1('wb_project_memory_sharing_set', { projectId: project, sharing })),
+  'local.forgetSites': async (_params, { local }) => void (await local.v1('wb_browser_sites_forget', {})),
 }
 
 /** What the host answers by itself. Gateway's REST calls are in src/shared/rest. */

@@ -50,23 +50,28 @@ export function Secrets({ project }: { project: GatewayProject }) {
 /** The value lives in the field alone: not in state, a draft or a cache. It is gone from the page once it is sent. */
 function Edit({ project, name: replaces, onDone }: { project: string; name: string; onDone(): void }) {
   const [name, setName] = useState(replaces)
-  const [error, setError] = useState('')
+  const [invalid, setInvalid] = useState<'name' | 'value'>()
   const value = useRef<HTMLInputElement>(null)
   const { save, status, busy } = useSave(['project-secrets', project])
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const secret = value.current?.value ?? ''
-    if (!secretNameOk(name)) return setError("Use upper case letters, digits and _. It can't start with a digit.")
-    if (!secret) return setError('A secret needs a value.')
-    setError('')
+    if (!secretNameOk(name)) return setInvalid('name')
+    if (!secret) return setInvalid('value')
+    setInvalid(undefined)
     value.current!.value = ''
     if (await save(() => call('projects.setSecret', { project, name, value: secret }))) onDone()
   }
   return (
     <form onSubmit={(event) => void submit(event)} className="py-2">
-      <FormRow label="Name">{(id) => <Input id={id} autoFocus={!replaces} disabled={!!replaces} value={name} placeholder="SENTRY_DSN" onChange={(event) => setName(secretNameOf(event.target.value))} />}</FormRow>
-      <FormRow label="Value" hint={replaces ? 'New sessions use this value. Sessions that are already running keep the old one.' : 'Encrypted when you save. No one can view it again.'} error={error}>
-        {(id) => <Input id={id} ref={value} autoFocus={!!replaces} type="password" autoComplete="off" spellCheck={false} placeholder="Paste the value" />}
+      <FormRow label="Name" error={invalid === 'name' ? "Use upper case letters, digits and _. It can't start with a digit." : undefined}>
+        {(id) => <Input id={id} aria-invalid={invalid === 'name'} autoFocus={!replaces} disabled={!!replaces} value={name} placeholder="SENTRY_DSN" onChange={(event) => {
+          setName(secretNameOf(event.target.value))
+          if (invalid === 'name') setInvalid(undefined)
+        }} />}
+      </FormRow>
+      <FormRow label="Value" hint={replaces ? 'New sessions use this value. Sessions that are already running keep the old one.' : 'Encrypted when you save. No one can view it again.'} error={invalid === 'value' ? 'A secret needs a value.' : undefined}>
+        {(id) => <Input id={id} ref={value} aria-invalid={invalid === 'value'} onChange={() => invalid === 'value' && setInvalid(undefined)} autoFocus={!!replaces} type="password" autoComplete="off" spellCheck={false} placeholder="Paste the value" />}
       </FormRow>
       <div className="flex items-center justify-end gap-2 pb-2">
         {status}

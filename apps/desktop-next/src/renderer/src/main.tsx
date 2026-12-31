@@ -2,6 +2,7 @@ import './ui/styles.css'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'
 import { Broken } from './app/Broken'
+import { followKeyboard } from './app/phone'
 import { brokeDown, hearErrors } from './models/errors'
 import { loadSettingsWith } from './models/registry'
 import { startModels } from './models/start'
@@ -18,6 +19,7 @@ hearErrors()
 async function start() {
   await startPlatform()
   startModels()
+  followKeyboard()
   createRoot(document.getElementById('root')!, {
     onCaughtError(error, { componentStack, errorBoundary }) {
       console.error(error, componentStack)

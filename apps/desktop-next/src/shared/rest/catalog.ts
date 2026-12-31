@@ -72,6 +72,18 @@ export interface Install {
   servers: McpServerInput[]
   /** Of an MCP server: where people read about it. */
   source: string
+  /** Of a theme: what it wears, as published. Null for any other kind. */
+  theme: CatalogTheme | null
+}
+/**
+ * A theme's manifest: its colours by mode in the catalog's token names (CATALOG in nexus-kit/theme-rules/tokens.ts), its
+ * layout and its background. Only the shapes are read here: the theme rules check it again before the account keeps it.
+ */
+export interface CatalogTheme {
+  light?: Record<string, string>
+  dark?: Record<string, string>
+  layout?: unknown
+  background?: unknown
 }
 
 /** What the page of a setup says under its name. */
@@ -108,6 +120,8 @@ declare module './api' {
     'catalog.preview': { params: { handle: string; slug: string }; result: Install }
     /** `renew`: the item changed since it was reviewed. Nothing was recorded. */
     'catalog.install': { params: { item: Install; referrer?: string }; result: { renew: boolean } }
+    /** A theme's image by its hash (64 lower-case hex), as a `data:image/png` URL. Null: Gateway has none for this account. */
+    'catalog.asset': { params: { hash: string }; result: string | null }
   }
 }
 
@@ -133,6 +147,7 @@ export default defineLater<'catalog'>(
     'catalog.uninstall': true,
     'catalog.preview': true,
     'catalog.install': true,
+    'catalog.asset': true,
   },
   // Only the pages of skills and the consent to a link need these.
   async () => (await import('./catalog/calls')).default,

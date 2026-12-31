@@ -6,10 +6,11 @@ import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { clock } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
-import { Spinner, StatusMark } from '@/ui'
+import { DotStrip, StatusMark } from '@/ui'
 import { asksToAct } from '../prompts'
 import { startedOf } from '../subsessions'
 import { callNow, LiveCall, liveCall } from './LiveCall'
+import { LiveMark } from './LiveMark'
 import { Ahead } from './StepsCard'
 import { canLeave, ToBackground } from './ToBackground'
 
@@ -54,11 +55,14 @@ export function NowLine({ session, showsLast, saysWaits, carded, holds, began }:
   }, [card, holds])
   // Then only the clock shows here.
   const quiet = !stopping && (waits ? asks : repeated || writes || (thinks && carded !== 'shut'))
+  // Before the model starts (the setup script): the mark breathes, and a strip of dots runs under the words.
+  const starts = useLive(session, ({ rows, status }) => !lost(status) && settingUp(rows.at(-1)))
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
   const line = (
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
-      {quiet ? null : waits ? <StatusMark mark="you" /> : <Spinner size={12} className="shrink-0" />}
+      {/* The mark starts the line in the transcript's column, where the rows above start. */}
+      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5" /> : <LiveMark session={session} starts={starts && !stopping} />}
       <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
         <LiveCall key={String(quiet)} call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
@@ -74,15 +78,24 @@ export function NowLine({ session, showsLast, saysWaits, carded, holds, began }:
       </span>
     </div>
   )
-  return card ? (
-    <div className="flex flex-col gap-1.5">
-      <Ahead session={session} still={began} />
+  if (card)
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Ahead session={session} still={began} />
+        {line}
+      </div>
+    )
+  if (!starts || quiet || waits || stopping) return line
+  return (
+    <div>
       {line}
+      {/* Under the words, as wide as a short line: the strip starts where they do, past the 18 px mark and the 8 px gap. */}
+      <DotStrip className="-mt-0.5 ml-6.5" />
     </div>
-  ) : (
-    line
   )
 }
+
+const settingUp = (row?: Row) => row?.kind === 'tool' && row.state === 'running' && row.name === 'Setup'
 
 const cardSays = (row?: Row) => row?.kind === 'nexus' && row.card.type === 'seen' && row.card.now !== undefined
 

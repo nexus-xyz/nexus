@@ -59,6 +59,8 @@ pub struct TestHost {
     pub extra: Mutex<HashMap<String, String>>,
     /// The host has no catalog: no model has a price, and there is no highest one.
     pub no_prices: AtomicBool,
+    /// The host is a cloud machine that Gateway started.
+    pub cloud_machine: AtomicBool,
     pub call_price: Mutex<Option<f64>>,
     /// The catalog loads when the workbench asks for it (`ensure_prices`), as the app's does at sign-in.
     pub prices_on_ensure: AtomicBool,
@@ -174,6 +176,9 @@ impl Host for TestHost {
     }
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn on_cloud_machine(&self) -> bool {
+        self.cloud_machine.load(Ordering::SeqCst)
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
@@ -510,12 +515,60 @@ fn build(
             .set_claude_trust(&project, true)
             .unwrap_or_else(|e| panic!("{e}"));
     }
+    allow_nexus_asks(&workbench, &host);
     Setup {
         host,
         workbench,
         project,
         root,
     }
+}
+
+/// The request ids of Nexus's own permission asks (`nexus_workbench::tool_policy::ask`).
+pub const NEXUS_ASK: &str = "nexus_";
+
+/// Nexus asks the person before some of its own tools, by the session's mode (`nexus_workbench::tool_policy`). These
+/// tests are about other things, so the person allows each of these asks at once. The unit tests of `tool_policy`
+/// check the asks themselves. Only in a test with a Tokio runtime.
+fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let (workbench, host) = (workbench.clone(), host.clone());
+    nexus_task::spawn(async move {
+        loop {
+            let changed = host.events_changed.notified();
+            let Ok(threads) = workbench.threads() else {
+                return;
+            };
+            for thread in threads {
+                let events = workbench.events(&thread.id, 0).unwrap_or_default();
+                let resolved: std::collections::HashSet<&str> = events
+                    .iter()
+                    .filter_map(|stored| match &stored.event {
+                        WbEvent::ApprovalResolved { request_id, .. } => Some(request_id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for stored in &events {
+                    if let WbEvent::Approval { request_id, .. } = &stored.event
+                        && request_id.starts_with(NEXUS_ASK)
+                        && !resolved.contains(request_id.as_str())
+                    {
+                        let _ = workbench.approve(
+                            &thread.id,
+                            request_id,
+                            nexus_workbench::event::Decision::Allow,
+                            None,
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+            changed.await;
+        }
+    });
 }
 
 /// [`setup`] over a project the person was never asked about.

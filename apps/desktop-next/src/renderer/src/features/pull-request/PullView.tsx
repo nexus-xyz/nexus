@@ -275,6 +275,8 @@ function Merge({ session, number, pull, offer, reload }: { session: string; numb
               disabled={!action}
               onClick={() => setAsking(true)}
               more="Other ways to merge"
+              side="bottom"
+              align="start"
               menu={
                 action !== 'queue' &&
                 offer.methods.length > 1 &&

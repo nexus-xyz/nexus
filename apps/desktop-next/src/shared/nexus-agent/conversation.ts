@@ -112,11 +112,11 @@ export class Conversation {
   }
   /** It has read, and a model thinks about it. */
   thinks(at: string) {
-    if (this.#look?.now) this.#looks({ now: 'Looking for what needs you…' }, at)
+    if (this.#look?.now) this.#looks({ now: 'Looking for what needs your input…' }, at)
   }
   saw(seen: unknown, at: string) {
     const [one] = seenOf([seen])
-    if (one && this.#look) this.#looks({ seen: [...this.#look.seen, one].slice(0, 4), now: 'Looking for what needs you…' }, at)
+    if (one && this.#look) this.#looks({ seen: [...this.#look.seen, one].slice(0, 4), now: 'Looking for what needs your input…' }, at)
   }
 
   #steps = 0

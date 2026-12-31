@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { onBrowser, opensHidden, SESSION, yes } from './browser'
+import { onBrowser, opensHidden, SESSION } from './browser'
 import { engine, newcomer, saved, updateFeed } from './desk'
 import type { Page } from 'playwright-core'
 import { call, type Check, secondLaunch } from './lab'
@@ -72,18 +72,10 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
       await lab.page.getByRole('tab', { name: 'Browser', selected: true }).waitFor()
     }, null),
   },
-  'browser-ask': {
-    scene: onBrowser(async ({ page, fake, base }) => {
-      void (await fake.agent(base)).tool(SESSION, 'browser_read')
-      await page.getByRole('button', { name: 'Allow this tab' }).waitFor()
-    }),
-  },
   'browser-agent-menu': {
     scene: onBrowser(async ({ page, fake, base }) => {
       const agent = await fake.agent(base)
-      const read = agent.tool(SESSION, 'browser_read')
-      await yes(page, 'Always in this session')
-      await read
+      await agent.tool(SESSION, 'browser_read')
       void agent.tool(SESSION, 'browser_type', { selector: '#pw', text: 'x' })
       await page.keyboard.press('Control+K')
     }, '/login'),
@@ -114,17 +106,6 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
       await panel.getByText('Tell me if you want the same change').waitFor()
       await panel.evaluate((theme) => void (document.documentElement.dataset.theme = theme), await page.evaluate(() => document.documentElement.dataset.theme))
     },
-  },
-  pill: {
-    scene: onBrowser(async ({ app, page, fake, base }) => {
-      const agent = await fake.agent(base)
-      const read = agent.tool(SESSION, 'browser_read')
-      await yes(page, 'Always in this session')
-      await read
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.hide())
-      void agent.tool(SESSION, 'browser_click', { selector: '#more' })
-      await page.waitForTimeout(500)
-    }),
   },
   'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=about') },
   'settings-computer': { scene: open('/settings?section=computer') },

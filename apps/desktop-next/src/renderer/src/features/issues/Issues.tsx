@@ -31,12 +31,12 @@ export function IssuesPage() {
       ) : issues.data.length === 0 ? (
         <EmptyState title="No issues assigned to you" description="Issues assigned to you in Linear show here." />
       ) : (
-        <ul className="animate-fade flex flex-col gap-px">
+        <ul className="animate-fade @container flex flex-col gap-px">
           {issues.data.map((issue) => (
             <li key={issue.id} className={pageRow}>
-              <button type="button" disabled={!issue.url} title="Open in Linear" onClick={() => web.openUrl(issue.url)} className="flex min-w-0 flex-1 items-baseline gap-3 py-1.5 text-left text-sm">
+              <button type="button" disabled={!issue.url} title="Open in Linear" onClick={() => web.openUrl(issue.url)} className="flex min-w-0 flex-1 flex-col items-start gap-0.5 py-1.5 text-left text-sm @md:flex-row @md:items-baseline @md:gap-3">
                 <span className="min-w-18 shrink-0 text-faint tabular-nums">{issue.id}</span>
-                <span title={issue.title} className="truncate font-medium text-foreground">{issue.title}</span>
+                <span title={issue.title} className="min-w-0 font-medium wrap-anywhere text-foreground">{issue.title}</span>
               </button>
               {issue.state && <Badge>{issue.state}</Badge>}
               <Button size="sm" aria-label={`Start a session for ${issue.id}`} onClick={() => start(issue)}>

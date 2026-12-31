@@ -8,6 +8,8 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::history::{self, CloudTurn};
 use super::{CloudChild, CloudSession, CloudSessions, CloudState, NO_ARCHIVE, NO_CLOUD, refusal_error};
 use crate::event::ThreadStatus;
@@ -200,14 +202,31 @@ impl Workbench {
         Ok(!before.state.ended())
     }
 
-    /// Refuses `archive_session` for cloud child `child_id`: archiving it deletes its conversation, and that is the
-    /// person's decision ([`NO_ARCHIVE`]). Nothing changes.
-    pub fn archive_cloud_child(&self, parent_id: &str, child_id: &str) -> OrchError {
-        match self.cloud_child(parent_id, child_id) {
-            Ok(Some(_)) => OrchError::new(OrchCode::Failed, NO_ARCHIVE),
-            Ok(None) => not_yours(child_id),
-            Err(error) => error.into(),
+    /// `archive_session` for cloud child `child_id`. Archiving it deletes its conversation, so that is the person's
+    /// decision: while Gateway serves the action relay, the archive goes there as `session.archive`, and the person's
+    /// grants for agents decide (it may wait for their approval). Without the relay it is refused ([`NO_ARCHIVE`]).
+    pub async fn archive_cloud_child(&self, parent_id: &str, child_id: &str) -> Result<serde_json::Value, OrchError> {
+        let child = self
+            .cloud_child(parent_id, child_id)?
+            .ok_or_else(|| not_yours(child_id))?;
+        let gateway = self.inner.host.bots_gateway();
+        if !crate::action_relay::served(gateway.as_ref()).await {
+            return Err(OrchError::new(OrchCode::Failed, NO_ARCHIVE));
         }
+        let Some(gateway) = gateway else {
+            return Err(OrchError::new(OrchCode::Failed, NO_ARCHIVE));
+        };
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "archive subsessions")?;
+        self.allow_nexus(&parent, child.agent)?;
+        let done = crate::action_relay::act(&gateway, "session.archive", vec![child.id.clone()], json!({})).await?;
+        let status = done["status"].as_str().unwrap_or_default();
+        let mut answer = json!({"session_id": child.id, "status": if status == "done" { "archived" } else { status },
+                                "request_id": done["id"]});
+        if let Some(next) = crate::action_relay::waiting_words(status) {
+            answer["next"] = next.into();
+        }
+        Ok(answer)
     }
 
     /// [`Workbench::list_children`], with the parent's cloud children after its local ones. Each cloud child is read

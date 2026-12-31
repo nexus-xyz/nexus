@@ -109,7 +109,7 @@ function LoginRow({ login }: { login: Login }) {
     <Row label={login.name} hint={loginFacts(login).join(' · ')}>
       {error && status}
       {may && login.allowed?.kind === 'until' && (
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={`Ask each time for ${login.name}`} onClick={() => void save(() => call('nexus.limitLogin', { id: login.id, to: 'each' }), `Nexus asks each time for ${login.name}.`)}>
+        <Button size="sm" disabled={busy} aria-label={`Ask each time for ${login.name}`} onClick={() => void save(() => call('nexus.limitLogin', { id: login.id, to: 'each' }), `Nexus asks each time for ${login.name}.`)}>
           Ask each time
         </Button>
       )}
@@ -125,23 +125,29 @@ function LoginRow({ login }: { login: Login }) {
 function Payments({ card, view }: { card: PayCard; view: VaultView }) {
   const { save, status, busy, error } = useSave(['nexus', 'vault'])
   return (
-    <Section title="Payment methods" foot={view.applePay && 'Apple Pay works too, with Face ID each time.'}>
-      <Row label={`Nexus card ending in ${card.last4}`} hint={`${card.frozen ? 'Frozen · ' : ''}${dollars(card.spent)} of ${dollars(card.limit)} this month`}>
-        {error && status}
-        {card.frozen ? (
-          <Button size="sm" disabled={busy} onClick={() => confirm({ title: 'Unfreeze the card?', body: `Nexus can pay with it again, up to ${dollars(card.limit)} a month. Each purchase follows your approvals.`, action: 'Unfreeze', run: () => call('nexus.freezeCard', { frozen: false }).then(() => notify('The card works again.', { tone: 'success' })) })}>
-            Unfreeze
-          </Button>
-        ) : (
-          <Button size="sm" disabled={busy} onClick={() => void save(() => call('nexus.freezeCard', { frozen: true }), 'The card is frozen. Nothing can be paid with it.')}>
-            Freeze
-          </Button>
-        )}
-      </Row>
-      {view.merchants.map((merchant) => (
-        <Row key={merchant.id} label={merchant.name} hint={merchantFacts(merchant)} />
-      ))}
-    </Section>
+    <>
+      <Section title="Payment methods" foot={view.applePay && 'Apple Pay works too, with Face ID each time.'}>
+        <Row label={`Nexus card ending in ${card.last4}`} hint={`${card.frozen ? 'Frozen · ' : ''}${dollars(card.spent)} of ${dollars(card.limit)} this month`}>
+          {error && status}
+          {card.frozen ? (
+            <Button size="sm" disabled={busy} onClick={() => confirm({ title: 'Unfreeze the card?', body: `Nexus can pay with it again, up to ${dollars(card.limit)} a month. Each purchase follows your approvals.`, action: 'Unfreeze', run: () => call('nexus.freezeCard', { frozen: false }).then(() => notify('The card works again.', { tone: 'success' })) })}>
+              Unfreeze
+            </Button>
+          ) : (
+            <Button size="sm" disabled={busy} onClick={() => void save(() => call('nexus.freezeCard', { frozen: true }), 'The card is frozen. Nothing can be paid with it.')}>
+              Freeze
+            </Button>
+          )}
+        </Row>
+      </Section>
+      {view.merchants.length > 0 && (
+        <Section title="Spending limits">
+          {view.merchants.map((merchant) => (
+            <Row key={merchant.id} label={merchant.name} hint={merchantFacts(merchant)} />
+          ))}
+        </Section>
+      )}
+    </>
   )
 }
 

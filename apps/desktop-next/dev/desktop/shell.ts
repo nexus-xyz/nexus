@@ -16,6 +16,9 @@ const modKey = (key: string) => spawnSync('xdotool', ['key', '--clearmodifiers',
 export const shell: Checks = {
   'window: a compact Browser tab closes without closing the pane': onBrowser(async ({ page, app }) => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 700))
+    // The pane closes as the window gets narrow, so the page must know its new width before the shortcut opens it.
+    await page.waitForFunction(() => matchMedia('(max-width: 1099px)').matches)
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.keyboard.press('Control+Shift+B')
     await page.getByText('Open a page').waitFor()
     const browser = page.getByRole('tab', { name: 'Browser', selected: true })

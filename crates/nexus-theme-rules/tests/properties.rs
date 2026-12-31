@@ -10,7 +10,7 @@
 //! `PROPTEST_CASES` (and `PROPTEST_RNG_SEED` for other inputs). A failure is saved under `proptest-regressions/` and
 //! replayed first from then on.
 
-use nexus_theme_rules::{account, account_theme, colour, layout, theme, tokens};
+use nexus_theme_rules::{account, account_theme, background, colour, layout, theme, tokens};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence, RngSeed};
 use serde_json::{Map, Value, json};
@@ -154,10 +154,54 @@ fn assert_mode(value: &Value, set: &tokens::TokenSet) {
     }
 }
 
-/// A stored theme of `set`: `{ light?, dark?, layout? }`, a mode at least.
+/// A stored background: its keys, two asset references, numbers in range and lower-case `#rrggbb` sky colours.
+fn assert_background(value: &Value) {
+    let object = value.as_object().expect("a background object");
+    assert_keys(object, background::KEYS);
+    assert_eq!(object["kind"], background::KIND);
+    for key in ["scene", "mask"] {
+        let asset = object[key].as_str().expect("an asset");
+        assert!(background::asset_ok(asset), "{key}: {asset:?}");
+    }
+    let size = object["size"].as_array().expect("a size");
+    assert_eq!(size.len(), 2);
+    let width = size[0].as_u64().expect("a width");
+    let height = size[1].as_u64().expect("a height");
+    assert!(
+        (background::WIDTH_MIN..=background::WIDTH_MAX).contains(&width),
+        "width {width}"
+    );
+    assert!(
+        (background::HEIGHT_MIN..=background::HEIGHT_MAX).contains(&height),
+        "height {height}"
+    );
+    let in_range = |key: &str, min: f64, max: f64| {
+        let n = object[key].as_f64().expect("a number");
+        assert!((min..=max).contains(&n), "{key} {n}");
+        // A whole number is stored as an integer, so JavaScript writes it the same way.
+        assert!(
+            n.fract() != 0.0 || object[key].is_u64(),
+            "{key} {n} is not stored as an integer"
+        );
+    };
+    in_range("horizon", background::HORIZON_MIN, background::HORIZON_MAX);
+    in_range("clouds", 0.0, background::CLOUDS_MAX);
+    in_range("wind", 0.0, background::WIND_MAX);
+    let sky = object["sky"].as_array().expect("a sky");
+    assert!((background::SKY_MIN..=background::SKY_MAX).contains(&sky.len()));
+    for colour in sky {
+        let colour = colour.as_str().expect("a colour");
+        assert!(hex_ok(colour) && colour.len() == 7, "sky {colour:?}");
+    }
+}
+
+/// A stored theme of `set`: `{ light?, dark?, layout?, background? }`, a mode at least.
 fn assert_theme(value: &Value, set: &tokens::TokenSet) {
     let object = value.as_object().expect("a theme object");
-    assert_keys(object, &["light", "dark", "layout"]);
+    assert_keys(object, &["light", "dark", "layout", "background"]);
+    if let Some(background) = object.get("background") {
+        assert_background(background);
+    }
     assert!(object.contains_key("light") || object.contains_key("dark"), "no mode");
     for mode in ["light", "dark"] {
         if let Some(colours) = object.get(mode) {
@@ -197,7 +241,7 @@ fn assert_account_theme(value: &Value) {
         );
     }
     let mut theme = object.clone();
-    theme.retain(|key, _| ["light", "dark", "layout"].contains(&key.as_str()));
+    theme.retain(|key, _| ["light", "dark", "layout", "background"].contains(&key.as_str()));
     assert_theme(&Value::Object(theme), &tokens::ACCOUNT);
 }
 
@@ -233,6 +277,9 @@ fn assert_worn(worn: &nexus_theme_rules::Theme) {
     }
     if let Some(layout) = &worn.layout {
         assert_layout(&layout::to_json(layout));
+    }
+    if let Some(scene) = &worn.background {
+        assert_background(&background::to_json(scene));
     }
 }
 
@@ -509,6 +556,19 @@ fn layout_json() -> Value {
     })
 }
 
+fn background_json() -> Value {
+    json!({
+        "kind": "pixel-scene",
+        "scene": format!("sha256:{}", "a1".repeat(32)),
+        "mask": format!("sha256:{}", "0f".repeat(32)),
+        "size": [384, 216],
+        "horizon": 0.514,
+        "sky": ["#24193F", "#4e2a66", "#b9466a", "#f8bd92"],
+        "clouds": 1.1,
+        "wind": 1.0,
+    })
+}
+
 fn account_theme_json() -> Value {
     json!({
         "version": 1,
@@ -517,6 +577,7 @@ fn account_theme_json() -> Value {
         "light": { "nx-bg": "#ffffff", "nx-fg": "#1C1C1E" },
         "dark": { "nx-bg": "rgb(16 24 32)" },
         "layout": layout_json(),
+        "background": background_json(),
     })
 }
 
@@ -525,6 +586,7 @@ fn catalog_json() -> Value {
         "light": { "main": "#FBFBFC", "text": "#1C1C1E", "hover": "#00000010" },
         "dark": { "main": "#18181A" },
         "layout": layout_json(),
+        "background": background_json(),
     })
 }
 
@@ -574,6 +636,13 @@ const THEME_PATHS: &[&str] = &[
     "layout/focus/width",
     "layout/sidePane/tabs/0",
     "layout/sidebar/4",
+    "background",
+    "background/kind",
+    "background/scene",
+    "background/size/0",
+    "background/horizon",
+    "background/sky/1",
+    "background/wind",
 ];
 
 const CATALOG_PATHS: &[&str] = &[
@@ -587,6 +656,12 @@ const CATALOG_PATHS: &[&str] = &[
     "layout",
     "layout/focus/url",
     "layout/sidePane/tabs",
+    "background",
+    "background/mask",
+    "background/size",
+    "background/sky",
+    "background/sky/0",
+    "background/clouds",
 ];
 
 const ACCOUNT_PATHS: &[&str] = &[

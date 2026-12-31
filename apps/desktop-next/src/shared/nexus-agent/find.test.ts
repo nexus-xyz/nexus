@@ -33,7 +33,7 @@ it('shows what it reads and sees in one card, which ends with the turn', () => {
   one.thinks(AT)
   one.saw(SEEN, AT)
   one.saw({ text: ' ' }, AT)
-  expect(card(one)).toEqual({ type: 'seen', seen: [SEEN], now: 'Looking for what needs you…' })
+  expect(card(one)).toEqual({ type: 'seen', seen: [SEEN], now: 'Looking for what needs your input…' })
   one.stream('One fix', AT)
   one.take(saidOf([ANSWER], 't1'), AT, 't1')
   one.end('completed', AT)

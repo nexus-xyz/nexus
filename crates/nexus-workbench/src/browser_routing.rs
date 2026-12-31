@@ -19,8 +19,11 @@ use crate::mcp_servers::BROWSER;
 use crate::{Live, Workbench};
 
 pub mod fields;
+pub mod gate;
 pub mod machine;
+pub mod purchase;
 pub mod server;
+pub mod site;
 mod tools;
 pub use tools::tool_definitions;
 

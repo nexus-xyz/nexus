@@ -127,7 +127,7 @@ fn plain(text: &str) -> String {
     plain
 }
 
-fn plain_line(line: &str) -> String {
+pub(super) fn plain_line(line: &str) -> String {
     let mut plain = plain(line);
     if plain.len() > LINE_TOLD {
         plain.truncate(plain.floor_char_boundary(LINE_TOLD));

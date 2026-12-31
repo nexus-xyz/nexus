@@ -124,20 +124,19 @@ try {
     await log.getByText(`Still at round ${round}.`).waitFor()
     await writeFile(join(home, 'browse-next'), address)
     await crash()
-    const asks = page.getByRole('region', { name: 'The agent wants to use the browser' })
+    // The engine asks for the site as an approval of the session (nexus-workbench browser_routing/gate.rs). Allow is for
+    // this one call, so each round asks.
+    const asks = page.getByText(/^Let the agent use the websites on this computer/)
     const tells = async (error: Error) => {
       throw new Error(`round ${round}: ${error.message}\nThe tool said ${await readFile(join(home, 'browsed.json'), 'utf8').catch(() => 'nothing yet')}`)
     }
     const shown = page.getByRole('tab', { name: `The bakery ${round}` })
-    // The site keeps its yes in the tab that the person allowed.
-    await (round === 1 ? asks : shown).waitFor({ timeout: 45_000 }).catch(tells)
-    if (round === 1) {
-      await page.waitForTimeout(1_000)
-      await asks.getByRole('button', { name: 'Allow in a new tab' }).or(asks.getByRole('button', { name: 'Allow this tab' })).click()
-      // A closed pane stays closed, with a dot on its button.
-      await page.keyboard.press('Control+Shift+B')
-      await shown.waitFor().catch(tells)
-    }
+    await asks.waitFor({ timeout: 45_000 }).catch(tells)
+    await page.waitForTimeout(1_000)
+    await allow.click()
+    // A closed pane stays closed, with a dot on its button.
+    if (round === 1) await page.keyboard.press('Control+Shift+B')
+    await shown.waitFor().catch(tells)
     await allow.waitFor()
     await page.waitForTimeout(1_000)
     await allow.click()

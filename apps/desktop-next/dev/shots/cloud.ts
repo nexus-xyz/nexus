@@ -84,6 +84,23 @@ function machinePanel(state: 'failed' | 'gone' | 'error' | 'retry') {
   }
 }
 
+export async function endedTyping(page: Page, file?: string) {
+  await starts(page, 'Shorten the quick start, with a permission')
+  await page.getByRole('button', { name: /^Allow/ }).first().waitFor({ timeout: 30_000 })
+  await page.locator('main textarea[data-composer]').fill('Then the machine dies')
+  await page.locator('main textarea[data-composer]').press('Control+Enter')
+  if (file) {
+    await page.locator('main [data-view]:not([inert]) input[type=file]').first().setInputFiles({ name: file, mimeType: 'text/csv', buffer: Buffer.from('a,b') })
+    await page.getByRole('list', { name: 'Attached files' }).getByText(file).waitFor()
+  }
+  await page.locator('main textarea[data-composer]').fill('And keep the old anchors')
+  await page.getByRole('status').getByText('This session ended.').waitFor({ timeout: 20_000 })
+  const note = file ? 'Your attachments move to the new session.' : 'Your draft moves to the new session.'
+  assert.ok(await page.getByText(note).isVisible(), 'name what moves to the new session')
+  // What became of the message is asked a moment after the end.
+  await page.getByRole('list', { name: 'Messages not sent' }).waitFor({ timeout: 20_000 })
+}
+
 export default {
   'panel-failed': machinePanel('failed'),
   'panel-gone': machinePanel('gone'),
@@ -155,16 +172,7 @@ export default {
   'ended-typing': {
     world: 'slow-start',
     path: '/?project=pr_docs',
-    run: async (page) => {
-      await starts(page, 'Shorten the quick start, with a permission')
-      await page.getByRole('button', { name: /^Allow/ }).first().waitFor({ timeout: 30_000 })
-      await page.locator('main textarea[data-composer]').fill('Then the machine dies')
-      await page.locator('main textarea[data-composer]').press('Control+Enter')
-      await page.locator('main textarea[data-composer]').fill('And keep the old anchors')
-      await page.getByText('What you wrote here comes along.').waitFor({ timeout: 20_000 })
-      // What became of the message is asked a moment after the end.
-      await page.getByRole('list', { name: 'Messages not sent' }).waitFor({ timeout: 20_000 })
-    },
+    run: (page) => endedTyping(page),
   },
   // A file that no cloud session takes is said at the file, and the words stay.
   'no-pdf': {

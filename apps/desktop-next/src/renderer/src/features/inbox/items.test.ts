@@ -17,6 +17,12 @@ describe('inbox', () => {
     expect(noticesOf(items).map(({ notes }) => notes)).toEqual([['s1', 's2'], ['a1'], ['a2']])
   })
 
+  it('counts the calls in a spending alert and keeps every notification for Done', () => {
+    const stop = (id: string, count: number) => item(id, { kind: 'usage.hard_stop_reached', text: 'A spending limit stopped a call', count })
+    expect(noticesOf([stop('a', 1)])).toMatchObject([{ title: 'A spending limit stopped a call' }])
+    expect(noticesOf([stop('a', 2), stop('b', 3)])).toMatchObject([{ notes: ['a', 'b'], title: 'A spending limit stopped 5 calls' }])
+  })
+
   it('takes the views of earlier links', () => {
     expect(['all', 'needs', 'agents', undefined, 'system', 'unread', 'done'].map(viewOf)).toEqual(['you', 'you', 'you', 'you', 'updates', 'updates', 'done'])
   })

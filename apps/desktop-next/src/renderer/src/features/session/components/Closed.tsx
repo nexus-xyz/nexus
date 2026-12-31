@@ -59,7 +59,11 @@ function StartsAnother({ session, project, words, button }: { session: string; p
   const kept = useKeptBack(session)
   return (
     <Line>
-      <span className="text-pretty">{words}{(typing || attached || kept) && ' What you wrote here comes along.'}</span>
+      <span className="text-pretty">
+        {words}
+        {attached && ' Your attachments move to the new session.'}
+        {(typing || kept) && (attached ? ' What you wrote here comes along.' : ' Your draft moves to the new session.')}
+      </span>
       {button && (
         <Button size="sm" loading={button === 'waits'} onClick={() => goOn(session, project)}>
           New session

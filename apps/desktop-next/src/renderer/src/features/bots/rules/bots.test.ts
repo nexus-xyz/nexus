@@ -86,3 +86,10 @@ it('says plainly why a save was refused', () => {
   expect(refusalLine({ status: 422, code: 'plan_agent_unsupported', message: 'Set pays to credits.' }, 'codex', undefined)).toBe("Your plan can't pay for this agent in the cloud. Choose who pays.")
   expect(refusalLine({ status: 409, message: 'Busy.' }, 'codex', undefined)).toBe('Busy.')
 })
+
+it("says that only owners and admins make the organization's bots, unless bots are off", () => {
+  const forbidden = { status: 403, code: 'forbidden', message: 'Forbidden' }
+  expect(refusalLine(forbidden, 'codex', undefined, 'Acme')).toBe("Only Acme's owners and admins can make its bots. Make it personal instead.")
+  expect(refusalLine(forbidden, 'codex', undefined)).toBe('Forbidden')
+  expect(refusalLine({ ...forbidden, code: 'bots_policy_off', message: 'Bots are off.' }, 'codex', undefined, 'Acme')).toBe('Bots are off.')
+})

@@ -181,7 +181,9 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
       </Collapse>
       {row.children.length > 0 && (
         <Suspense>
-          <AgentSteps rows={row.children} session={session} />
+          <div className="pl-[38px]">
+            <AgentSteps rows={row.children} session={session} />
+          </div>
         </Suspense>
       )}
     </div>

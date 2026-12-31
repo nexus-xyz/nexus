@@ -5,8 +5,8 @@
 //! OpenCode reads permission rules at start. The plan agent applies its own MCP rules when selected.
 //!
 //! OpenCode has no reviewer of its own, so Nexus's Auto is a fixed rule set ([`rules`]). Edits, commands and web
-//! fetches in the project run unasked, and so do the read-only Nexus tools. Work outside the project folder and the
-//! other MCP tools still ask.
+//! fetches in the project run unasked. Work outside the project folder and the other servers' MCP tools still ask.
+//! Nexus's own tools run unasked in every mode: Nexus decides each call by the session's mode.
 
 use std::borrow::Cow;
 #[cfg(feature = "opencode")]
@@ -34,8 +34,6 @@ use super::opencode_mcp;
 /// The variable OpenCode reads extra config from, over the person's own files.
 #[cfg(feature = "opencode")]
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
-
-pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
 
 const MODES: [PermissionMode; 5] = [
     PermissionMode::Default,
@@ -139,11 +137,6 @@ fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
     ]
 }
 
-/// Whether the read-only Nexus tools run unasked: always in Auto, else when the person turned on the Settings option.
-pub(super) fn allows_reads(mode: PermissionMode, setting: bool) -> bool {
-    setting || mode == PermissionMode::Auto
-}
-
 /// Subagents use the global rules from launch, even when the plan agent has stricter rules.
 fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
     rules(started) != rules(mode)
@@ -158,14 +151,13 @@ pub(super) fn mcp_effect(mode: PermissionMode) -> &'static str {
 }
 
 #[cfg(feature = "opencode")]
-fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map<String, Value> {
-    let allow_reads = allows_reads(mode, allow_reads);
+fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
     let mut permission: Map<String, Value> = rules(mode)
         .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
     let toolsets_permission = |mode| {
-        let mut rules = opencode_mcp::permissions(mcp, mode, allow_reads);
+        let mut rules = opencode_mcp::permissions(mcp, mode);
         if mcp.app_servers.session_tools.is_some_and(|tools| tools.terminal) {
             rules.insert("bash".into(), json!("deny"));
         }
@@ -195,8 +187,8 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
 /// provider). A narrower rule in the person's or project's config can override a wildcard here if their config lists
 /// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
-pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) {
-    edit_config(env, |config| config.extend(mode_config(mode, mcp, allow_reads)));
+pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
+    edit_config(env, |config| config.extend(mode_config(mode, mcp)));
 }
 
 /// The workbench's guidance for this run's tools ([`crate::driver::session_tool_instructions_for`]). OpenCode reads it
@@ -344,35 +336,19 @@ impl Harness for Opencode {
                 )
             })
             .collect();
-        let mcp = mcp_effect(mode);
-        settings.push(("MCP tools", mcp.into()));
-        let reads = if allows_reads(mode, run.opencode_mcp_reads == Some(true)) {
-            "allow"
-        } else {
-            mcp
-        };
-        if run.opencode_mcp_reads.is_some() {
-            settings.push(("Built-in read-only MCP tools", reads.into()));
+        settings.push(("MCP tools", mcp_effect(mode).into()));
+        // Nexus decides each call of its own tools by the session's mode ([`opencode_mcp::permissions`]).
+        if run.opencode_mcp_reads.is_some() || run.app_tools.is_some() {
+            settings.push(("Nexus MCP tools", "allow".into()));
         }
         #[cfg(feature = "opencode")]
-        if let Some(tools) = run.app_tools {
-            settings.push(("nexus_app read and result tools", reads.into()));
-            let allowed: Vec<_> = if reads == "allow" {
-                opencode_mcp::app_allows(tools, PermissionMode::Plan, true).collect()
-            } else {
-                Vec::new()
+        if terminal {
+            let commands = match mode {
+                PermissionMode::Plan => "blocked",
+                mode if mode.allows_unasked() => "run directly",
+                _ => "the Terminal tab asks",
             };
-            if !allowed.is_empty() {
-                settings.push(("nexus_app tools allowed unasked", allowed.join(", ")));
-            }
-            if tools.terminal {
-                let commands = match mode {
-                    PermissionMode::Plan => "blocked",
-                    mode if mode.allows_unasked() => "run directly",
-                    _ => "the Terminal tab asks",
-                };
-                settings.push(("Terminal commands", commands.into()));
-            }
+            settings.push(("Terminal commands", commands.into()));
         }
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));

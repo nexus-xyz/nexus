@@ -742,9 +742,14 @@ pub use nexus_session_types::fast_mode::fast_allowed;
 
 /// Whether the workbench answers an ask about `tool` without the person.
 /// Nexus answers its own agent's permission asks in Auto and Full access.
+/// Every agent's ask about one of Nexus's own tools is allowed once: Nexus's gate decides that call
+/// ([`crate::tool_policy::answered_by_nexus`]).
 /// A question ([`QUESTION_TOOL`]) or a plan ([`PLAN_TOOL`]) is the person's for every agent.
 pub fn answers_ask(agent: SessionAgent, mode: PermissionMode, tool: &str) -> bool {
-    harness(agent).answers_asks() && mode.allows_unasked() && tool != QUESTION_TOOL && tool != PLAN_TOOL
+    if tool == QUESTION_TOOL || tool == PLAN_TOOL {
+        return false;
+    }
+    (harness(agent).answers_asks() && mode.allows_unasked()) || crate::tool_policy::answered_by_nexus(agent, mode, tool)
 }
 
 #[cfg(test)]
@@ -752,7 +757,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workbench_answers_only_nexus_agents_permission_asks_in_auto_and_full_access() {
+    fn workbench_answers_nexus_agents_asks_in_auto_and_full_access_and_every_agents_asks_about_nexus_tools() {
         let modes = [
             PermissionMode::Default,
             PermissionMode::AcceptEdits,
@@ -760,15 +765,33 @@ mod tests {
             PermissionMode::Auto,
             PermissionMode::BypassPermissions,
         ];
+        let nexus_tools = [
+            "mcp__nexus_app__create_bot",
+            "mcp__nexus_app__message_session",
+            "mcp__nexus__writeConnector",
+            "mcp__nexus_browser__browser_open",
+        ];
         for agent in SessionAgent::ALL {
             for mode in modes {
-                for tool in ["Bash", "Edit", "mcp__nexus_app__terminal_run", QUESTION_TOOL, PLAN_TOOL] {
+                let nexus_auto = agent == SessionAgent::Nexus
+                    && matches!(mode, PermissionMode::Auto | PermissionMode::BypassPermissions);
+                for tool in ["Bash", "Edit", "mcp__github__create_issue", QUESTION_TOOL, PLAN_TOOL] {
                     let permission = tool != QUESTION_TOOL && tool != PLAN_TOOL;
-                    let expected = agent == SessionAgent::Nexus
-                        && matches!(mode, PermissionMode::Auto | PermissionMode::BypassPermissions)
-                        && permission;
+                    let expected = nexus_auto && permission;
                     assert_eq!(answers_ask(agent, mode, tool), expected, "{agent:?} {mode:?} {tool}");
                 }
+                for tool in nexus_tools {
+                    assert!(answers_ask(agent, mode, tool), "{agent:?} {mode:?} {tool}");
+                }
+                // A command: Claude Code's ask keeps its own path (`terminal::defer_review`), and Auto's review is the
+                // person's for every other agent.
+                let command = "mcp__nexus_app__terminal_run";
+                let expected = nexus_auto || (agent != SessionAgent::Claude && mode != PermissionMode::Auto);
+                assert_eq!(
+                    answers_ask(agent, mode, command),
+                    expected,
+                    "{agent:?} {mode:?} {command}"
+                );
             }
         }
     }

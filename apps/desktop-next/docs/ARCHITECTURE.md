@@ -173,7 +173,7 @@ Changing a sent message and "Ask again" are one such message too, with the cut b
 - A strict CSP on `app://`: scripts only from the app, no connections out of the page.
 - The bridge puts the token in the hello. A page never hears it, and a test checks that.
 - Fuses in the package: no `RUN_AS_NODE`, no `NODE_OPTIONS`, no inspector, only from the checked asar.
-- Only the app's own pages, in their main frame, may call main (`surfaceOf` in `src/main/security.ts`). Each kind of window has its own list: the app, Ask Nexus, a detached Browser, the pill.
+- Only the app's own pages, in their main frame, may call main (`surfaceOf` in `src/main/security.ts`). Each kind of window has its own list: the app, Ask Nexus and a detached Browser.
 - Links leave through one function, `openOutside`: `http`, `https` and `mailto`, nothing else.
 - Permissions are refused, except copying text, and the microphone while the person dictates or is in a call (`src/main/microphone.ts`): sound only, only in the app's own pages, only from the press until it stops. Downloads are refused.
 - A page loads no picture of the web itself: a text could send data out in its address. A picture in a text is a button that names its host (`ui/Picture.tsx`), and loads on a press. Avatars, logos and website icons come through `src/main/pictures.ts` too, without cookies.
@@ -208,7 +208,7 @@ at most ten in an hour.
 - An agent's tools go from the host to main, never through the page. `src/main/web/agent.ts` asks the person for one site (`yesSite` in `rules.ts` says what that is), in one tab or in the session's tabs, as they choose. Another site asks again, also after a redirect and in a new tab.
 - It asks for each click that says it buys, and for each press of a button or link while a price or a payment field is on the page, in any language.
 - No agent fills a password, card or ID field. The person types those.
-- Pause holds the agent, Take over and Stop end its access. The pill shows over other apps meanwhile.
+- Pause holds the agent, Take over and Stop end its access. These controls are in the Browser tab only. No window shows over other apps.
 - The scripts that read a website run in an isolated world. What they return is a website's word, and is checked.
 
 ### Dictation and voice

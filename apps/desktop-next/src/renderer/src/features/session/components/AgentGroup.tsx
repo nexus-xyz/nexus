@@ -2,20 +2,18 @@ import { useContext, useState } from 'react'
 import { openTool } from '@/models/pane'
 import type { ToolRow } from '@/models/registry'
 import { modelName } from '@/lib/format'
-import { useCalm } from '@/lib/useCalm'
-import { Button, Collapse, Grows, type Run, Swap } from '@/ui'
-import { type AgentNode, stepLine, taskNode } from '../crewTree'
+import { Button, Collapse, Grows } from '@/ui'
+import { agentState } from '../agentCard'
+import { taskNode } from '../crewTree'
 import { Stored } from '../stored'
+import { AgentBody, AgentLine, RUNS } from './AgentCard'
 import { AgentStatus } from './AgentStatus'
 import { CallPicture } from './CallLogo'
-import { CardRow } from './StepRow'
-import { SURFACE } from './StepRow'
-import { ToolCall } from './ToolCall'
+import { CardRow, SURFACE, UNDER } from './StepRow'
 
 const SHOWN = 4
-const RUNS: Record<AgentNode['state'], Run> = { running: 'running', needs: 'waiting', failed: 'bad', completed: 'done', stopped: 'over' }
 
-/** Sub-agents at work side by side: a line for each, which opens to what it did. */
+/** Sub-agents at work side by side: the one line of each one's card, which opens to what it did. */
 export function AgentGroup({ rows, session }: { rows: readonly ToolRow[]; session: string }) {
   const [open, setOpen] = useState<string>()
   const stored = useContext(Stored)
@@ -23,18 +21,17 @@ export function AgentGroup({ rows, session }: { rows: readonly ToolRow[]; sessio
     <Grows of={Math.min(rows.length, SHOWN + 1)} className={SURFACE}>
       <section aria-label={`${rows.length} sub-agents`} className="p-1">
         {(stored ? rows : rows.slice(0, SHOWN)).map((row) => {
-          const node = taskNode(row, session)
-          const now = row.children.findLast((child) => child.kind === 'tool')
+          const node = { ...taskNode(row, session), state: agentState(row) }
           return (
             <div key={row.key} className="animate-fade">
               <CardRow picture={<CallPicture of="agent" />} open={open === row.key} onPress={() => setOpen(open === row.key ? undefined : row.key)} run={RUNS[node.state]} waits={node.state === 'needs'}>
                 <span className="min-w-0 max-w-[45%] shrink-0 truncate text-foreground">{node.name}</span>
                 <AgentStatus node={node} />
                 <span className="shrink-0 text-xs text-faint @max-[560px]:hidden">{node.model ? modelName(node.model) : node.role}</span>
-                <Doing line={now?.kind === 'tool' ? stepLine(now) : ''} />
+                <AgentLine row={row} className="flex-1 text-xs" />
               </CardRow>
-              <Collapse open={open === row.key} className="pb-1 pl-7">
-                <ToolCall row={row} session={session} />
+              <Collapse open={open === row.key} className={`${UNDER} pb-2`}>
+                <AgentBody row={row} session={session} />
               </Collapse>
             </div>
           )
@@ -46,17 +43,5 @@ export function AgentGroup({ rows, session }: { rows: readonly ToolRow[]; sessio
         )}
       </section>
     </Grows>
-  )
-}
-
-/** A step stays this long at least, in ms, so that each can be read. */
-const LEAST = 400
-/** What a sub-agent does now. The next step takes its place. */
-function Doing({ line }: { line: string }) {
-  const said = useCalm(line, LEAST)
-  return (
-    <Swap of={said} line className="flex-1 text-xs text-muted-foreground">
-      <span className="truncate">{said}</span>
-    </Swap>
   )
 }
