@@ -26,7 +26,14 @@ const of = <K extends keyof Part>(world: World, cloud: K, scope: Scope): NonNull
   return one as NonNullable<Part[K]>
 }
 const boatView = (boat: Boat) => ({ configured: true, connection: boat.connection ? { ...boat.connection, scopes: ['sandboxes'], connectedBy: 'usr_ana', connectedAt: '2026-12-20T09:00:00Z' } : null, broken: !!boat.connection && !!boat.broken })
-const daytonaView = (daytona: Daytona) => ({ configured: true, connected: !!daytona.connected, image: daytona.image ?? null, region: daytona.region ?? null })
+const daytonaView = (daytona: Daytona) => ({
+  configured: true,
+  connected: !!daytona.connected,
+  image: daytona.image ?? null,
+  region: daytona.region ?? null,
+  imageStatus: daytona.connected ? 'ready' : null,
+  imageError: null,
+})
 
 const routes = (at: string, scope: Scope): Routes => ({
   [`GET ${at}/boat`]: ({ world }) => boatView(of(world, 'boat', scope)),
@@ -41,8 +48,9 @@ const routes = (at: string, scope: Scope): Routes => ({
   [`PUT ${at}/daytona`]: ({ world, body }) => {
     const daytona = of(world, 'daytona', scope)
     const { apiKey, image, region } = (body ?? {}) as { apiKey?: string; image?: string; region?: string | null }
-    if (!apiKey?.trim() || !image?.trim()) throw new Refused(400, 'invalid_request', 'apiKey and image are required')
-    Object.assign(daytona, { connected: true, image, region: region ?? null })
+    if (!apiKey?.trim()) throw new Refused(400, 'invalid_request', 'apiKey is required')
+    // Without an image, Gateway imports Nexus's public image under a name made from its tag.
+    Object.assign(daytona, { connected: true, image: image?.trim() || 'nexus-daytona-0-15-4-fake', region: region ?? null })
     return daytonaView(daytona)
   },
   [`DELETE ${at}/daytona`]: ({ world }) => {

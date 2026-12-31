@@ -26,7 +26,13 @@ export function readBoat(answer: Record<string, unknown>): BoatCloud {
   return { connection, broken: !!connection && answer.broken === true }
 }
 
-export const readDaytona = (answer: Record<string, unknown>): DaytonaCloud => ({ connected: answer.connected === true, image: str(answer.image), region: str(answer.region) })
+export const readDaytona = (answer: Record<string, unknown>): DaytonaCloud => ({
+  connected: answer.connected === true,
+  image: str(answer.image),
+  region: str(answer.region),
+  imageStatus: str(answer.imageStatus),
+  imageError: str(answer.imageError),
+})
 
 export const machinesLeft = (scope: CloudScope) =>
   scope === 'me' ? 'You still have machines on Daytona. Delete them first, then disconnect.' : 'Your organization still has machines on Daytona. Delete them first, then disconnect.'
@@ -41,7 +47,7 @@ export default defineRest<'ownClouds'>({
   'ownClouds.disconnectBoat': async ({ scope }, rest) => void (await rest.delete(boatAt(scope))),
   'ownClouds.daytona': ({ scope }, rest) => shown(rest.get(daytonaAt(scope)), readDaytona),
   'ownClouds.connectDaytona': async ({ scope, apiKey, image, region }, rest) =>
-    readDaytona(obj(await rest.put(daytonaAt(scope), { apiKey: apiKey.trim(), image: image.trim(), ...(region?.trim() && { region: region.trim() }) }))),
+    readDaytona(obj(await rest.put(daytonaAt(scope), { apiKey: apiKey.trim(), ...(image?.trim() && { image: image.trim() }), ...(region?.trim() && { region: region.trim() }) }))),
   'ownClouds.disconnectDaytona': async ({ scope }, rest) => {
     try {
       await rest.delete(daytonaAt(scope))
