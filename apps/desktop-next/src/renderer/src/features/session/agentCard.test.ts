@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Row, ToolState } from '@/models/sessions'
-import { agentLine, agentState, firstSentence, isAgentCall, reportOf, runningStep, waitingStep } from './agentCard'
-import { liveCall } from './callWords'
+import { agentLine, agentState, firstSentence, reportOf, runningStep, waitingStep } from './agentCard'
+import { isAgentCall, liveCall } from './callWords'
 
 type ToolRow = Extract<Row, { kind: 'tool' }>
 let next = 0

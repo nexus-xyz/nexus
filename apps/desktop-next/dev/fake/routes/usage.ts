@@ -2,10 +2,11 @@ import { Bytes, part, Refused, type Routes } from '../routes'
 import type { World } from '../world'
 
 const budget = () => ({ usd: 500 as number | null, person: 100 as number | null, own: {} as Record<string, number | null>, managers: [] as string[] })
+// `begun`: the calls that started this month, which a limit counts. The rest began last month and was recorded in this one.
 const people = [
-  { userId: 'u_sam', name: 'Sam Example', spentUsd: 214.5 },
-  { userId: 'u_ana', name: 'Ana Lima', spentUsd: 88.1 },
-  { userId: 'u_kim', name: 'Kim Park', spentUsd: 99.2 },
+  { userId: 'u_sam', name: 'Sam Example', spentUsd: 214.5, begun: 209.2 },
+  { userId: 'u_ana', name: 'Ana Lima', spentUsd: 48.1, begun: 46.4 },
+  { userId: 'u_kim', name: 'Kim Park', spentUsd: 99.2, begun: 91.6 },
 ]
 const isMember = (world: World) => (world.rest?.org as { id?: string } | undefined)?.id === 'org_beta'
 const read = (body: unknown) => {
@@ -102,15 +103,15 @@ export default {
   },
   'GET /v1/budgets': ({ world }) => {
     const b = part(world, 'budget', budget)
-    if (isMember(world)) return { canManage: false, canGrant: false, scope: 'own', personDefault: null, people: [{ ...people[0]!, spentUsd: 58.2, limitUsd: b.person, atLimit: false, reservedUsd: 0, source: 'default', role: 'member', limitManager: false }] }
+    if (isMember(world)) return { canManage: false, canGrant: false, scope: 'own', personDefault: null, people: [{ userId: people[0]!.userId, name: people[0]!.name, spentUsd: 58.2, spentByRecordDateUsd: '58.200000', budgetUsedUsd: '58.200000', limitUsd: b.person, atLimit: false, reservedUsd: 0, source: 'default', role: 'member', limitManager: false }] }
     return {
       canManage: true,
       canGrant: true,
       scope: 'org',
       personDefault: b.person === null ? null : { monthlyUsd: b.person },
-      people: people.map((p) => {
+      people: people.map(({ begun, ...p }) => {
         const limit = p.userId in b.own ? b.own[p.userId] : b.person
-        return { ...p, limitUsd: limit, email: `${p.userId.slice(2)}@acme.example`, remainingUsd: limit == null ? null : Math.max(0, limit - p.spentUsd), atLimit: limit != null && p.spentUsd >= limit, reservedUsd: 0, source: p.userId in b.own ? 'own' : limit === null ? 'none' : 'default', role: p.userId === 'u_ana' ? 'admin' : 'member', limitManager: b.managers.includes(p.userId) }
+        return { ...p, limitUsd: limit, email: `${p.userId.slice(2)}@acme.example`, spentByRecordDateUsd: p.spentUsd.toFixed(6), budgetUsedUsd: limit == null ? null : begun.toFixed(6), remainingUsd: limit == null ? null : Math.max(0, limit - begun), atLimit: limit != null && begun >= limit, reservedUsd: 0, source: p.userId in b.own ? 'own' : limit === null ? 'none' : 'default', role: p.userId === 'u_ana' ? 'admin' : 'member', limitManager: b.managers.includes(p.userId) }
       }),
     }
   },

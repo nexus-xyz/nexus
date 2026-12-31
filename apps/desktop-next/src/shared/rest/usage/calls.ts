@@ -98,7 +98,7 @@ export default defineRest<'usage'>({
       canGrant: bool(a.canGrant),
       scope: str(a.scope) || 'own',
       personDefaultUsd: num(obj(a.personDefault).monthlyUsd) ?? null,
-      people: list(a.people).map((p) => ({ userId: str(p.userId), name: str(p.name) || str(p.email) || 'Someone', email: str(p.email), remainingUsd: num(p.remainingUsd) ?? null, limitUsd: num(p.limitUsd) ?? null, spentUsd: num(p.spentUsd) ?? 0, atLimit: bool(p.atLimit), reservedUsd: num(p.reservedUsd) ?? 0, source: str(p.source) || 'none', role: str(p.role) || 'member', limitManager: bool(p.limitManager) })),
+      people: list(a.people).map((p) => ({ userId: str(p.userId), name: str(p.name) || str(p.email) || 'Someone', email: str(p.email), remainingUsd: amount(p, 'remainingUsd') ?? null, limitUsd: amount(p, 'limitUsd') ?? null, spentUsd: num(p.spentByRecordDateUsd) ?? amount(p, 'spentUsd') ?? 0, usedUsd: num(p.budgetUsedUsd) ?? amount(p, 'spentUsd') ?? 0, atLimit: bool(p.atLimit), reservedUsd: amount(p, 'reservedUsd') ?? 0, source: str(p.source) || 'none', role: str(p.role) || 'member', limitManager: bool(p.limitManager) })),
     }
   },
   'usage.setOrgBudget': async ({ usd, period }, rest) => void (await rest.post('/v1/orgs/budget', { budgetUsdDecimal: usd, ...(period && { period }) })),
