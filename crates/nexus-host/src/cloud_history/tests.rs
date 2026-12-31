@@ -395,6 +395,24 @@ async fn a_thread_deleted_before_its_first_answer_leaves_no_history() {
     assert_eq!(stored(&pusher, "a"), 0);
 }
 
+/// The organization turned its history off and on again while every thread was idle: Gateway erased what it had. The
+/// pusher reads Gateway's numbers again after a while, and sends the history from its start.
+#[tokio::test(start_paused = true)]
+async fn history_erased_while_the_threads_were_idle_is_sent_again() {
+    let mut pusher = Pusher::new(Memory::with(&[("a", 3, false)]), Fake::default());
+    assert_eq!(pusher.round().await, Outcome::Done);
+    pusher.remote.stored.lock().expect("stored").clear();
+    calls(&pusher);
+    assert_eq!(pusher.round().await, Outcome::Done);
+    assert!(calls(&pusher).is_empty(), "not at each round");
+    tokio::time::advance(RECHECK).await;
+    assert_eq!(pusher.round().await, Outcome::Done);
+    assert_eq!(calls(&pusher), ["list", "append a 3"]);
+    assert_eq!(stored(&pusher, "a"), 3);
+    assert_eq!(pusher.round().await, Outcome::Done);
+    assert!(calls(&pusher).is_empty());
+}
+
 /// A thread whose agent this build does not know (a host rolled back, say) is still in the log: its history stays, and
 /// none of its events go.
 #[tokio::test]

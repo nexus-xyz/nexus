@@ -492,19 +492,6 @@ impl Workbench {
 
 const LEASE_WRITES: [&str; 2] = ["input", "interrupt"];
 
-#[cfg(feature = "opencode")]
-pub(crate) fn lease_write_tools() -> impl Iterator<Item = String> {
-    LEASE_WRITES
-        .into_iter()
-        .map(|operation| format!("terminal_{operation}"))
-}
-
 fn stages_command(op: &str) -> bool {
     matches!(op, "run" | "request_user" | "open")
-}
-
-/// Command requests already apply the mode here, including a person's approval when required.
-#[cfg(feature = "opencode")]
-pub(crate) fn stages_command_tool(tool: &str) -> bool {
-    tool.strip_prefix("terminal_").is_some_and(stages_command)
 }

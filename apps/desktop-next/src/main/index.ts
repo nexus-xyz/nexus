@@ -94,7 +94,7 @@ function start() {
     app.setName(NAMES.shown)
     startStoodStill()
     serveRenderer()
-    hardenSession()
+    void hardenSession().catch((error: unknown) => log('error', `could not limit the window's connections: ${String(error)}`))
     startWindows({ staysOpen: () => hasTray() || process.platform === 'darwin', connect, gone: (windowId) => tell({ kind: 'detach', windowId }) })
     const quiet = process.argv.includes(AUTOSTART) || prefs().startHidden
     const links = linksIn([...early, ...process.argv.slice(1)])

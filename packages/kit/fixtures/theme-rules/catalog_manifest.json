@@ -1,6 +1,6 @@
 {
   "suite": "catalog_manifest",
-  "about": "A catalog item's manifest: app token names, light and/or dark, an optional layout, and nothing else.",
+  "about": "A catalog item's manifest: app token names, light and/or dark, an optional layout, an optional background (background.json), and nothing else.",
   "cases": [
     {
       "name": "a dark theme",

@@ -57,27 +57,19 @@ fn mcp_config(servers: &[McpServer], launcher: Option<&str>) -> Vec<String> {
         return Vec::new();
     }
     let mut args = vec![format!("--mcp-config={}", json!({ "mcpServers": config }))];
-    args.extend(builtin_reads_allowed(servers));
+    args.extend(nexus_tools_allowed(servers));
     args
 }
 
-/// Claude Code asks the person before each MCP tool call. The built-in server's reads, the docs tools among them, run
-/// without asking, as they do under OpenCode and Antigravity ([`mcp_servers::nexus_tools_safe_without_approval`]).
-/// Claude Code adds up its `--allowedTools` options, so this one joins any other.
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
-fn builtin_reads_allowed(servers: &[McpServer]) -> Option<String> {
-    let builtin = mcp_servers::enabled(servers)
-        .any(|(_, server)| server.name == mcp_servers::BUILTIN && server.args == [mcp_servers::SERVE_ARG]);
-    let tools: Vec<String> = mcp_servers::nexus_tools_safe_without_approval()
-        .into_iter()
-        .map(|name| format!("mcp__{}__{name}", mcp_servers::BUILTIN))
+/// Claude Code asks the person before each MCP tool call. Nexus decides each call of the built-in and the browser
+/// server's tools by the session's mode ([`crate::nexus_tools`]), so all of them run without Claude Code's ask. Claude
+/// Code adds up its `--allowedTools` options, so this one joins the app server's ([`crate::orchestra::allowed_tools`]).
+fn nexus_tools_allowed(servers: &[McpServer]) -> Option<String> {
+    let tools: Vec<String> = mcp_servers::enabled(servers)
+        .filter_map(|(_, server)| Some((&server.name, crate::nexus_tools::of_server(server)?)))
+        .flat_map(|(server, tools)| tools.into_iter().map(move |name| format!("mcp__{server}__{name}")))
         .collect();
-    (builtin && !tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))
-}
-
-#[cfg(not(any(feature = "opencode", feature = "memory-mcp")))]
-fn builtin_reads_allowed(_servers: &[McpServer]) -> Option<String> {
-    None
+    (!tools.is_empty()).then(|| format!("--allowedTools={}", tools.join(",")))
 }
 
 async fn read_tier(probe: PlanProbe) -> PlanUsage {

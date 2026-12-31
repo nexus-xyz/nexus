@@ -18,6 +18,31 @@
   background: var(--scrollbar-thumb) padding-box;
 }
 
+/* From right to left, the scroll starts at the right: the two fades change sides. */
+[data-notebook-code] :is([data-wide-formula], .scroll-edges-x):dir(rtl) {
+  mask-image: linear-gradient(to left, transparent, currentColor var(--fade-left), currentColor calc(100% - var(--fade-right)), transparent);
+}
+
+/* An item that reads the other way than its list: room for its marker, which moved to the other side. A task has none.
+   The second `[dir]` is for the weight of the rule for tasks in ui/prose.css. */
+[data-notebook-code] .prose li[dir][dir] {
+  margin-inline-start: 22px;
+}
+[data-notebook-code] .prose li[dir][dir]:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
+  margin-inline-start: 0;
+}
+
+/* Its own scroll box would cut the marker beside it. */
+[data-notebook-code] .prose li[dir][data-wide-formula] {
+  list-style-position: inside;
+}
+
+/* Code and formulas read from the left inside Arabic or Hebrew words too. */
+[data-notebook-code] .prose [dir="rtl"] :is(code, .katex, .katex-display) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 [data-notebook-code] [data-prose] .prose h1 {
   font-size: var(--text-xl);
   line-height: var(--text-xl--line-height);

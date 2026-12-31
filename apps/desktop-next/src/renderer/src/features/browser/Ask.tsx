@@ -13,7 +13,7 @@ export function Ask({ session, ask }: { session: string; ask: Asked }) {
   const aim = useAim(ask.id)
   const answer = (words: Parameters<typeof say>[1]) => say(session, words, ask.id)
   return (
-    <section aria-label={maybe ? 'A click needs your approval' : buys ? 'A purchase needs your approval' : 'The agent wants to use the browser'} className="animate-arrive flex flex-col gap-3 rounded-lg bg-card p-3 shadow-panel ring-1 ring-ring-panel">
+    <section aria-label={maybe ? 'A click needs your approval' : buys ? 'A purchase needs your approval' : 'The agent wants to use the browser'} className="animate-arrive flex flex-col gap-3 rounded-lg bg-card p-3.5 shadow-asks">
       <div className="flex items-start gap-2.5 px-1 pt-0.5">
         <Icon icon={buys ? ShoppingCart : Globe} size={16} className="mt-0.5 text-waiting" />
         <div className="min-w-0">

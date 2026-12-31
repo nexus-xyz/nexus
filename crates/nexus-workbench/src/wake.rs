@@ -118,6 +118,8 @@ pub(crate) enum Lost {
     Missed,
     /// The run ended first, for this reason; None: its process exited by itself.
     Ended(Option<StopReason>),
+    /// The machine shut down under the host ([`Workbench::shutdown_machine`]).
+    MachineStop,
     /// Kept over an update, and Nexus came back too long after its time ([`Timing::late`]).
     Late,
     /// Kept over an update, and a message came before its time.
@@ -152,6 +154,7 @@ pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) ->
         Lost::Refused => "its agent could not start",
         Lost::Ended(Some(StopReason::Stop | StopReason::Restart)) => "the agent was stopped",
         Lost::Ended(Some(StopReason::Quit)) => "Nexus quit",
+        Lost::MachineStop => "this machine shut down",
         Lost::Ended(Some(StopReason::SignOut)) => "Nexus signed out",
         Lost::Ended(Some(StopReason::Idle)) => "Nexus stopped the idle agent",
         Lost::Ended(Some(StopReason::Move)) => "the session moved to a new agent process",
@@ -246,6 +249,15 @@ impl Workbench {
         set.or_else(|| kept::wake_of(self, thread_id))
     }
 
+    /// Why a wake-up is lost when Nexus stops now: Nexus quit, or the machine shuts down under it.
+    fn lost_at_quit(&self) -> Lost {
+        if self.inner.shutdown.load(Ordering::SeqCst) == crate::Shutdown::MachineStop as u8 {
+            Lost::MachineStop
+        } else {
+            Lost::Ended(Some(StopReason::Quit))
+        }
+    }
+
     /// The run ended with a wake-up set: the log says it will not come, or an update keeps it ([`kept`]). `finish`
     /// calls it with the run's last events. `cut`: the run ended in the middle of a turn, which goes on by itself.
     pub(crate) fn wake_ended(
@@ -260,7 +272,11 @@ impl Workbench {
             kept::keep(self, thread_id, live, pending);
             return;
         }
-        let text = lost_notice(pending.wake.at, Lost::Ended(stop), local_clock);
+        let lost = match stop {
+            Some(StopReason::Quit) => self.lost_at_quit(),
+            stop => Lost::Ended(stop),
+        };
+        let text = lost_notice(pending.wake.at, lost, local_clock);
         if let Err(error) = self.append_from(thread_id, live, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }

@@ -414,6 +414,32 @@ async fn a_message_a_stop_an_archive_and_a_quit_end_a_kept_wake_up() {
     futures::future::join_all(runs).await;
 }
 
+/// The machine shuts down under the host, as a cloud machine that sleeps does: the line for the lost wake-up says so,
+/// and not that Nexus quit. So it is for an idle agent's wake-up, and for one kept over an update.
+#[tokio::test]
+async fn a_wake_up_lost_when_the_machine_stops_says_so() {
+    for kept in [false, true] {
+        let (s, id) = waiting(&format!("wake-machine-stop-{kept}"), "600").await;
+        let workbench = if kept {
+            update(&s.workbench).await;
+            next(&s, HOUR)
+        } else {
+            s.workbench.clone()
+        };
+        assert!(thread(&workbench, &id).wake.is_some());
+        workbench.shutdown_machine().await;
+        let events = wait_for(&workbench, &id, |events| !lost(events).is_empty()).await;
+        let lost = lost(&events);
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(
+            lost[0].ends_with(": this machine shut down. Send a message to continue."),
+            "kept: {kept}: {}",
+            lost[0]
+        );
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
 /// Someone else who uses the computer starts nothing in the session. Its own person gets the wake-up when they are
 /// back, or a line that says it did not come.
 #[tokio::test]

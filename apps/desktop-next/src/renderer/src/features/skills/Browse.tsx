@@ -10,6 +10,7 @@ import type { Card } from '@shared/rest/catalog'
 import { installs, sections } from './explore'
 import { AddServer } from './Servers'
 import { AddSetup } from './Setup'
+import { AddTheme } from './Theme'
 
 const KINDS = [
   { value: 'all', label: 'All types' },
@@ -218,9 +219,8 @@ export function Offer({ handle, slug, title, summary = '', referrer }: { handle:
           )}
           {item.kind === 'setup' && <AddSetup key={item.revision} item={item} referrer={referrer} renew={renew} />}
           {item.kind === 'mcp' && <AddServer key={item.revision} item={item} referrer={referrer} renew={renew} />}
-          {(item.kind === 'theme' || item.kind === 'bot') && (
-            <Note>Themes and bots are added from their page on the web.</Note>
-          )}
+          {item.kind === 'theme' && <AddTheme key={item.revision} item={item} referrer={referrer} renew={renew} />}
+          {item.kind === 'bot' && <Note>Bots are added from their page on the web.</Note>}
         </>
       )}
     </Loaded>

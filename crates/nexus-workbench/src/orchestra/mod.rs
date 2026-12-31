@@ -107,34 +107,15 @@ impl Default for Timing {
     }
 }
 
-/// The linked-session tool names as the agent knows them, for Claude Code's `--allowedTools`: all but
-/// [`tools::ASKS`].
-pub fn allowed_tools() -> Vec<String> {
-    tools::NAMES
-        .iter()
-        .filter(|name| !tools::ASKS.contains(name))
+/// The app server's tool names as the agent knows them, for the `--allowedTools` of an agent that takes Claude Code's
+/// options: every tool, because Nexus decides each call by the session's mode ([`crate::nexus_tools`]). Claude Code
+/// still asks about the Terminal tools that run something ([`crate::nexus_tools::claude_asks`]).
+pub fn allowed_tools(agent: SessionAgent) -> Vec<String> {
+    crate::nexus_tools::app()
+        .into_iter()
+        .filter(|name| agent != SessionAgent::Claude || !crate::nexus_tools::claude_asks(SERVER, name))
         .map(|name| format!("mcp__{SERVER}__{name}"))
         .collect()
-}
-
-/// The bot tool names as the agent knows them, for Claude Code's `--allowedTools`: all but [`bots::ASKS`].
-fn allowed_bot_tools() -> impl Iterator<Item = String> {
-    bots::NAMES
-        .iter()
-        .filter(|name| !bots::ASKS.contains(name))
-        .map(|name| format!("mcp__{SERVER}__{name}"))
-}
-
-/// Codex's approval of each of [`tools::ASKS`]: the person decides each call.
-/// With the bot tools, [`bots::ASKS`] too.
-fn codex_asks(bots: bool) -> String {
-    let bot_asks: &[&str] = if bots { &bots::ASKS } else { &[] };
-    let tools: Vec<_> = tools::ASKS
-        .iter()
-        .chain(bot_asks)
-        .map(|name| format!("{name}={{approval_mode=\"prompt\"}}"))
-        .collect();
-    format!("tools={{{}}}", tools.join(","))
 }
 
 /// The app toolsets an agent can use under its launch settings.
@@ -176,12 +157,10 @@ pub(crate) enum ResultPageAccess {
     AwaitingLaunch,
 }
 
-/// Whether a run gets the app actions: every agent Nexus hands its server to. Claude Code, Codex and the Nexus agent
-/// pre-allow both tools; of the ACP agents ([`AppTools::AcpHttp`]), OpenCode pre-allows them as its rules permit
-/// (`opencode_mcp::app_allows`), Antigravity grants `find_app_action` (`antigravity_grants`) and asks for
-/// `do_app_action` in its own permission mode, and Grok's own mode decides, as for its other app tools (it asks outside
-/// Auto). The policy gate in
-/// `do_app_action` holds for all. A sandboxed Antigravity run gets none ([`AppToolAccess::ReportOnly`]).
+/// Whether a run gets the app actions: every agent Nexus hands its server to. Each agent that takes a grant pre-allows
+/// both tools ([`crate::nexus_tools`]); Grok takes none, so its own mode decides, as for its other app tools (it asks
+/// outside Auto). The policy gate in `do_app_action` holds for all. A sandboxed Antigravity run gets none
+/// ([`AppToolAccess::ReportOnly`]).
 fn grants_app_actions(tools: &AppTools) -> bool {
     tools.offered()
 }
@@ -229,7 +208,8 @@ pub(crate) fn definitions(
 
 /// Adds the app server to an agent's launch config. The token stays in the environment.
 /// Include loopback in both proxy exclusions so the credential reaches the app directly.
-/// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`], which the person approves each call.
+/// Claude Code and Codex pre-approve every tool. Nexus's gate decides each call of every tool by the session's mode
+/// ([`crate::tool_policy`]).
 pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
     inject_tools(spawn, agent, harness(agent).app_tools(), grant, port)
 }
@@ -248,45 +228,9 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             }}});
             // With `=`, neither variadic option takes the next argument too.
             spawn.args.push(format!("--mcp-config={config}"));
-            let mut allowed = if grant.toolsets.crew {
-                allowed_tools()
-            } else {
-                Vec::new()
-            };
-            if grant.toolsets.report {
-                allowed.push(format!("mcp__{SERVER}__{}", tools::REPORT));
-            }
-            if grant.toolsets.terminal {
-                allowed.extend(
-                    crate::terminal::NAMES
-                        .iter()
-                        .filter(|name| {
-                            agent != SessionAgent::Claude || !crate::terminal::EXECUTION_TOOLS.contains(name)
-                        })
-                        .map(|name| format!("mcp__{SERVER}__{name}")),
-                );
-            }
-            // Pre-allowed: the policy gate in `do_app_action` decides what runs, as Codex's "approve" leaves it to.
-            if grant.toolsets.app_actions() {
-                allowed.extend(actions::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
-            }
-            if grant.toolsets.bots {
-                allowed.extend(allowed_bot_tools());
-            }
-            // Pre-allowed: Gateway holds each call to the run's own bot, and a read-only run to reads.
-            if grant.toolsets.bot_memory {
-                allowed.extend(bot_memory::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
-            }
-            // Pre-allowed: a read or a preview changes nothing, and neither does a proposal or a new bot's: the owner's
-            // own accept, on Gateway, does, or the organization's policy for a safe change, which the owner can undo.
-            if grant.toolsets.bot_setup {
-                allowed.extend(bot_setup::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
-            }
-            // Pre-allowed: a hold is bounded, the person sees it, and they end it.
-            if grant.toolsets.awake {
-                allowed.push(format!("mcp__{SERVER}__{}", keep_awake::NAME));
-            }
-            spawn.args.push(format!("--allowedTools={}", allowed.join(",")));
+            spawn
+                .args
+                .push(format!("--allowedTools={}", allowed_tools(agent).join(",")));
             if grant.toolsets.terminal && disallow_native_shell {
                 // Exclusion, unlike pre-approval, removes the provider's native execution path.
                 spawn.args.push("--disallowedTools=Bash,KillShell".into());
@@ -305,10 +249,9 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         AppTools::CodexOverride => {
             let server = format!(
                 "mcp_servers.{SERVER}={{url={},bearer_token_env_var={},tool_timeout_sec={timeout},\
-                 startup_timeout_sec=10,default_tools_approval_mode=\"approve\",{}}}",
+                 startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}",
                 Value::from(url),
                 Value::from(TOKEN_VAR),
-                codex_asks(grant.toolsets.bots),
             );
             let at = spawn
                 .args
@@ -746,62 +689,13 @@ mod tests {
         grant
     }
 
-    /// Whether a tool changes what outlasts the crew. A new tool fails here until it is sorted. `schedule_session` adds
-    /// only a draft that is off (`tests/orchestra/schedule_enable.rs` holds it to that).
-    fn lasting(name: &str) -> bool {
-        match name {
-            tools::UNSCHEDULE => true,
-            tools::START
-            | tools::SCHEDULE
-            | tools::MESSAGE
-            | tools::WAIT
-            | tools::READ_SESSION_RESULT
-            | tools::LIST
-            | tools::LIST_PROJECTS
-            | tools::STOP
-            | tools::HANDOFF
-            | tools::ARCHIVE
-            | tools::SUBSCRIBE
-            | tools::EDIT_MESSAGE
-            | tools::MESSAGE_STATUS
-            | tools::INBOX_SEND
-            | tools::INBOX_STATUS
-            | tools::INBOX_EDIT
-            | tools::INBOX_READ
-            | tools::SCHEDULES
-            // It only asks: the person's click on its card turns the schedule on.
-            | tools::REQUEST_ENABLE
-            | tools::CHECK_USAGE
-            // It only reads what this session may reach.
-            | tools::WHOAMI => false,
-            _ => panic!("{name}: say whether it writes what outlasts the crew"),
-        }
-    }
-
     #[test]
-    fn the_bot_tools_that_change_things_always_ask_the_person_and_need_their_toolset() {
+    fn the_bot_tools_need_their_toolset() {
         let mut grant = grant();
         grant.toolsets = Toolsets {
             bots: true,
             ..Toolsets::default()
         };
-        let mut claude = spawn(&["-p"], &[]);
-        inject(&mut claude, SessionAgent::Claude, &grant, 1);
-        let allowed = claude
-            .args
-            .iter()
-            .find_map(|arg| arg.strip_prefix("--allowedTools="))
-            .expect("Claude Code's allowance");
-        assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__list_bots"));
-        assert!(allowed.split(',').any(|each| each == "mcp__nexus_app__get_bots_policy"));
-        for asks in bots::ASKS {
-            assert!(!allowed.contains(asks), "{allowed}");
-        }
-        let mut codex = spawn(&["app-server"], &[]);
-        inject(&mut codex, SessionAgent::Codex, &grant, 1);
-        for asks in bots::ASKS {
-            assert!(codex.args[1].contains(&format!("{asks}={{approval_mode=\"prompt\"}}")));
-        }
         let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
         let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
         assert_eq!(names, bots::NAMES);
@@ -809,10 +703,10 @@ mod tests {
         assert!(off.is_empty());
     }
 
-    /// The bot setup toolset lists and pre-allows its four tools, the preview and the new bot's proposal among them, and
-    /// nothing of it when off.
+    /// The bot setup toolset lists its four tools, the preview and the new bot's proposal among them, and nothing of it
+    /// when off.
     #[test]
-    fn the_bot_setup_tools_are_listed_and_pre_allowed_only_with_their_toolset() {
+    fn the_bot_setup_tools_are_listed_only_with_their_toolset() {
         for on in [true, false] {
             let mut grant = grant();
             grant.toolsets = Toolsets {
@@ -832,25 +726,11 @@ mod tests {
                 Vec::new()
             };
             assert_eq!(names, wanted);
-            let mut claude = spawn(&["-p"], &[]);
-            inject(&mut claude, SessionAgent::Claude, &grant, 1);
-            let allowed = claude
-                .args
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .unwrap_or_default();
-            for name in bot_setup::NAMES {
-                assert_eq!(
-                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
-                    on,
-                    "{name}"
-                );
-            }
         }
     }
 
-    /// From the launch's choice to what the agent sees: a cloud machine with bot memory served lists the five tools,
-    /// pre-allows them for Claude Code and dispatches them; one without, or a local machine, gets none of it.
+    /// From the launch's choice to what the agent sees: a cloud machine with bot memory served lists the five tools and
+    /// dispatches them; one without, or a local machine, gets none of it.
     #[tokio::test]
     async fn bot_memory_reaches_an_agent_only_on_a_cloud_machine_that_gateway_serves() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -893,51 +773,37 @@ mod tests {
             let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
             let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
             assert_eq!(names, if on { bot_memory::NAMES.to_vec() } else { Vec::new() });
-            let mut claude = spawn(&["-p"], &[]);
-            inject(&mut claude, SessionAgent::Claude, &grant, 1);
-            let allowed = claude
-                .args
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .unwrap_or_default();
-            for name in bot_memory::NAMES {
-                assert_eq!(
-                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
-                    on,
-                    "{name}"
-                );
-            }
             server.abort();
         }
         assert!(!bot_memory::offered(true, None).await, "signed out: none");
     }
 
+    /// Nexus decides each app tool by the session's mode, so Claude Code, Nexus's agent and Codex run every one unasked,
+    /// whatever the grant. Claude Code still asks about the Terminal tools that run something.
     #[test]
-    fn neither_agent_runs_a_tool_that_writes_lasting_state_without_the_person() {
-        let grant = grant();
-        let allowed = allowed_tools();
-        let mut claude = spawn(&["-p"], &[]);
-        inject(&mut claude, SessionAgent::Claude, &grant, 1);
-        let claude_allowed = claude
-            .args
-            .iter()
-            .find_map(|arg| arg.strip_prefix("--allowedTools="))
-            .expect("Claude Code's allowance");
-        let mut codex = spawn(&["app-server"], &[]);
-        inject(&mut codex, SessionAgent::Codex, &grant, 1);
-        let codex_server = &codex.args[1];
-        for tool in tools::list_with_result_pages(crate::linked::SubsessionAgents::all()) {
-            let name = tool["name"].as_str().expect("a name");
-            let full = format!("mcp__{SERVER}__{name}");
-            let pre_allowed = claude_allowed.split(',').any(|each| each == full);
-            assert_eq!(pre_allowed, allowed.contains(&full), "{name}");
-            let codex_asks = codex_server.contains(&format!("{name}={{approval_mode=\"prompt\"}}"));
-            if lasting(name) {
-                assert!(!pre_allowed && codex_asks, "{name} runs without the person");
-                assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
-            } else {
-                assert!(pre_allowed && !codex_asks, "{name}");
+    fn every_agent_with_claude_or_codex_options_runs_every_app_tool_unasked() {
+        for toolsets in [Toolsets::default(), grant().toolsets] {
+            let mut grant = grant();
+            grant.toolsets = toolsets;
+            for agent in [SessionAgent::Claude, SessionAgent::Nexus] {
+                let mut spawned = spawn(&["-p"], &[]);
+                inject(&mut spawned, agent, &grant, 1);
+                let allowed = spawned
+                    .args
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                    .expect("the allowance");
+                for name in crate::nexus_tools::app() {
+                    let pre_allowed = allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}"));
+                    let asks =
+                        agent == SessionAgent::Claude && crate::terminal::EXECUTION_TOOLS.contains(&name.as_str());
+                    assert_eq!(pre_allowed, !asks, "{agent:?}: {name}");
+                }
             }
+            let mut codex = spawn(&["app-server"], &[]);
+            inject(&mut codex, SessionAgent::Codex, &grant, 1);
+            assert!(codex.args[1].contains("default_tools_approval_mode=\"approve\""));
+            assert!(!codex.args[1].contains("prompt"), "{}", codex.args[1]);
         }
     }
 
@@ -959,13 +825,7 @@ mod tests {
                     "--mcp-config={{\"mcpServers\":{{\"nexus_app\":{{\"type\":\"http\",\"url\":\"http://127.0.0.1:4123/mcp/{id}\",\
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 ),
-                "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
-                 mcp__nexus_app__wait_sessions,mcp__nexus_app__read_session_result,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
-                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
-                 mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
-                 mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage,\
-                 mcp__nexus_app__whoami"
-                    .to_string(),
+                format!("--allowedTools={}", allowed_tools(SessionAgent::Claude).join(",")),
             ]
         );
         assert!(claude.args.iter().all(|arg| !arg.contains(&grant.token)));
@@ -993,7 +853,7 @@ mod tests {
                 format!(
                     "mcp_servers.nexus_app={{url=\"http://127.0.0.1:4123/mcp/{id}\",bearer_token_env_var=\
                      \"NEXUS_APP_MCP_TOKEN\",tool_timeout_sec=660,startup_timeout_sec=10,\
-                     default_tools_approval_mode=\"approve\",tools={{cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
+                     default_tools_approval_mode=\"approve\"}}"
                 ),
                 "app-server".to_string(),
             ]
@@ -1047,34 +907,6 @@ mod tests {
                 .iter()
                 .all(|arg| !arg.starts_with("--disallowedTools=") && !arg.contains(&grant.token))
         );
-    }
-
-    /// Claude Code pre-allows the two app tools and Codex approves them itself: the policy gate decides what runs.
-    #[test]
-    fn both_agents_run_the_app_tools_without_a_prompt_when_granted() {
-        for app in [false, true] {
-            let mut grant = grant();
-            grant.toolsets.app = if app { AppActions::Full } else { AppActions::None };
-            let mut claude = spawn(&["-p"], &[]);
-            inject(&mut claude, SessionAgent::Claude, &grant, 1);
-            let allowed = claude
-                .args
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .expect("Claude Code's allowance");
-            for name in actions::NAMES {
-                assert_eq!(
-                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
-                    app
-                );
-            }
-            let mut codex = spawn(&["app-server"], &[]);
-            inject(&mut codex, SessionAgent::Codex, &grant, 1);
-            assert!(codex.args[1].contains("default_tools_approval_mode=\"approve\""));
-            for name in actions::NAMES {
-                assert!(!codex.args[1].contains(name), "{name} asks in Codex");
-            }
-        }
     }
 
     #[test]
@@ -1248,43 +1080,6 @@ mod terminal_routing_tests {
                 claude.args.iter().any(|arg| arg == "--disallowedTools=Bash,KillShell"),
                 terminal
             );
-            let allowed = claude
-                .args
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .expect("terminal tool allow-list");
-            let terminal_grants: Vec<_> = allowed
-                .split(',')
-                .filter(|name| name.starts_with("mcp__nexus_app__terminal_"))
-                .collect();
-            let expected = [
-                "mcp__nexus_app__terminal_read",
-                "mcp__nexus_app__terminal_request_user",
-                "mcp__nexus_app__terminal_list",
-                "mcp__nexus_app__terminal_interrupt",
-                "mcp__nexus_app__terminal_stop",
-            ];
-            assert_eq!(terminal_grants, if terminal { &expected[..] } else { &[] });
-            let mut nexus = Spawn {
-                program: "nexus".into(),
-                args: vec!["__agent".into()],
-                env: HashMap::new(),
-                cwd: PathBuf::from("/tmp"),
-            };
-            inject(&mut nexus, SessionAgent::Nexus, &grant, 1234);
-            let nexus_allowed = nexus
-                .args
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--allowedTools="))
-                .expect("terminal tool allow-list");
-            for name in crate::terminal::NAMES {
-                assert_eq!(
-                    nexus_allowed
-                        .split(',')
-                        .any(|tool| tool == format!("mcp__{SERVER}__{name}")),
-                    terminal
-                );
-            }
             let mut codex = Spawn {
                 program: "codex".into(),
                 args: vec!["app-server".into()],

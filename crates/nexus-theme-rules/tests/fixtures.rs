@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use nexus_theme_rules::{Refusal, Theme, account, account_theme, layout, theme, tokens};
+use nexus_theme_rules::{Refusal, Theme, account, account_theme, background, layout, theme, tokens};
 use serde_json::{Map, Value};
 
 fn modes(theme: &Theme) -> Vec<&'static str> {
@@ -17,7 +17,8 @@ fn modes(theme: &Theme) -> Vec<&'static str> {
     modes
 }
 
-/// A theme's fields a case may check: its modes, whether it has a layout, each mode as stored, the layout as stored.
+/// A theme's fields a case may check: its modes, whether it has a layout, each mode as stored, the layout as stored,
+/// whether it has a background and the background as stored.
 fn theme_fields(theme: &Theme, out: &mut Map<String, Value>) {
     out.insert("modes".into(), modes(theme).into());
     out.insert("layout".into(), theme.layout.is_some().into());
@@ -29,6 +30,11 @@ fn theme_fields(theme: &Theme, out: &mut Map<String, Value>) {
     out.insert(
         "layoutJson".into(),
         theme.layout.as_ref().map_or(Value::Null, layout::to_json),
+    );
+    out.insert("background".into(), theme.background.is_some().into());
+    out.insert(
+        "backgroundJson".into(),
+        theme.background.as_ref().map_or(Value::Null, background::to_json),
     );
 }
 

@@ -1,4 +1,4 @@
-import { net } from 'electron'
+import { fetchOutside } from '../artifactNet'
 import type { WebServer } from '@shared/contract'
 import { loopback } from './rules'
 
@@ -13,7 +13,7 @@ export async function servers(urls: unknown): Promise<WebServer[]> {
 
 async function probe(url: string): Promise<WebServer | null> {
   try {
-    const answer = await net.fetch(url, { signal: AbortSignal.timeout(1_500), redirect: 'manual', credentials: 'omit' })
+    const answer = await fetchOutside(url, { signal: AbortSignal.timeout(1_500), redirect: 'manual', credentials: 'omit' })
     const html = answer.headers.get('content-type')?.includes('text/html') ? await start(answer) : ''
     void answer.body?.cancel().catch(() => {})
     const title = /<title[^>]*>([^<]{1,200})/i.exec(html)?.[1]?.trim()

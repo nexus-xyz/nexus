@@ -409,23 +409,18 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
-            let (read_hint, mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
+            let (mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
                 (
-                    grant.toolsets.report
-                        && workbench.live(caller).is_some_and(|live| {
-                            live.state().opencode_mcp_reads == Some(false) && !live.started_mode.allows_unasked()
-                        }),
                     grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, caller, &grant),
                     crate::app_actions::acp_setup::available(&workbench, caller, Some(&grant)).await,
                 )
             } else {
-                (false, false, false)
+                (false, false)
             };
             let instructions = [
                 mcp_setup.then(crate::app_actions::mcp::instructions),
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
-                read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
                 // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
                 (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
@@ -549,6 +544,23 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.choice_identity != workbench.inner.host.session_choice_identity() {
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+            }
+            // Nexus's one policy for its own tools, in the mode in force now. An ask waits for the person.
+            let gated = workbench
+                .gate_tool(
+                    &caller,
+                    crate::tool_policy::Server::App,
+                    name,
+                    arguments.unwrap_or(&Value::Null),
+                )
+                .await;
+            if let Err(error) = gated {
+                return json_response(&rpc_result(&id, tools::result(Err(error))));
+            }
+            if !still_granted(&workbench, &caller, &grant)
+                || grant.choice_identity != workbench.inner.host.session_choice_identity()
+            {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.toolsets.terminal
