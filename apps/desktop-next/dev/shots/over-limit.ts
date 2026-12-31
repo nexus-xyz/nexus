@@ -1,3 +1,4 @@
+import { touch } from './phone-composer'
 import type { Shots } from './shots'
 
 export default {
@@ -10,6 +11,7 @@ export default {
       await page.getByText("Cloud sessions don't use this project's Claude settings").waitFor()
     },
   },
+  'cloud-phone': { world: 'over-limit', path: '/session/cs_off_cloud', size: [390, 844], run: async (page) => (await touch(page), await page.getByRole('button', { name: 'Pick a smaller model' }).waitFor()) },
   // Its first button opens this session's models.
   pick: {
     world: 'over-limit',

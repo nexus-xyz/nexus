@@ -22,7 +22,7 @@ const RAN_OUT = /\blimit|used up|exhausted|exceeded|ran out|run out|out of\b/i;
 
 /** What the free use does not cover, or not now: Gateway's first words, and the fact the phone shows. */
 const FREE_USE: ReadonlyArray<readonly [starts: string, shown: string]> = [
-  ["the Free plan pays for open models", "Free use covers open models. Pick DeepSeek V4.1 Flash or GLM-5.3."],
+  ["the Free plan pays for open models", "Free use covers open models. Use DeepSeek V4.1 Flash or GLM-5.3."],
   ["this month's free amount is used", "This month's free use is used up. DeepSeek V4.1 Flash still works, slower."],
   ["full speed on the Free plan is paused for everybody", "Free use at full speed is paused for everyone. DeepSeek V4.1 Flash still works, slower."],
   ["the Free plan now runs one session at a time", "Free use now runs one session at a time, and another one is running. Try again when it finishes."],

@@ -20,8 +20,8 @@ import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
 import { useSignedIn } from '@/models/account'
 import { part, type ToolRow } from '@/models/registry'
-import { openPicker } from '@/features/model-picker'
 import { StopLine, stopOf } from '@/features/pay'
+import { TurnStop } from './TurnStop'
 import { cn } from '@/lib/cn'
 import { segments } from '@/lib/quote'
 import { useAfterDraw } from '@/lib/useAfterDraw'
@@ -371,7 +371,7 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   const facts = [at && exactTime(at), well && words, ...took].filter(Boolean).join(' · ')
   return (
     <div className="flex flex-col gap-1">
-      {stop && <StopLine stop={stop} onRetry={latest && failed && !stop.fresh ? () => void retry() : undefined} onPickModel={latest ? () => openPicker(true) : undefined} onStartNew={latest ? () => void question().then((asked) => startFresh(session, asked?.text)) : undefined} />}
+      {stop && (latest ? <TurnStop session={session} stop={stop} retry={failed ? retry : undefined} startNew={() => void question().then((asked) => startFresh(session, asked?.text))} /> : <StopLine stop={stop} />)}
       <Made session={session} turn={key} seq={seq} />
       <div className={cn('group/turn flex min-h-7 flex-wrap items-center gap-x-2 text-xs', failed && !stop ? 'text-destructive' : 'text-faint')}>
         {sources.length > 0 && (
