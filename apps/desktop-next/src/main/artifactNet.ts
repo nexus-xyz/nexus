@@ -1,4 +1,4 @@
-import { session, type Session, type WebContents } from 'electron'
+import { app, session, type Session, type WebContents } from 'electron'
 
 // An artifact's script runs in a sandboxed frame of the app's own window, so it shares the window's session. WebRTC
 // follows neither a page's policy nor the session's request filters, and a frame may move itself to another address.
@@ -42,6 +42,12 @@ export function guardArtifactSession(target: Session, extra: string[] = []) {
   const applied = target.setProxy(proxyFor(framed, extra))
   queue = applied.catch(() => {})
   return applied
+}
+
+/** Before `ready`: pages make no DNS hints. A hint (`<link rel="dns-prefetch">`, or a link under `x-dns-prefetch-control`)
+ * looks up its name without asking the proxy, so a frame's script could put data in the name (measured in Electron 45). */
+export function guardDnsHints() {
+  app.commandLine.appendSwitch('blink-settings', 'dnsPrefetchingEnabled=false')
 }
 
 /** WebRTC in a page of the window's session goes through the proxy or not at all. */

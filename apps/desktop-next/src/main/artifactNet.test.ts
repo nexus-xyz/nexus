@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({ session: { fromPartition: vi.fn() } }))
-const { allowFrame, artifactOrigin, guardArtifactSession, guardWebRtc, isFramed, NOWHERE, proxyFor } = await import('./artifactNet')
+const appendSwitch = vi.fn()
+vi.mock('electron', () => ({ app: { commandLine: { appendSwitch } }, session: { fromPartition: vi.fn() } }))
+const { allowFrame, artifactOrigin, guardArtifactSession, guardDnsHints, guardWebRtc, isFramed, NOWHERE, proxyFor } = await import('./artifactNet')
 
 const fakeSession = () => ({ setProxy: vi.fn(() => Promise.resolve()) })
 const contentsOf = (session: unknown) => ({ session, setWebRTCIPHandlingPolicy: vi.fn() })
@@ -76,6 +77,14 @@ describe('the window session reaches artifacts only', () => {
     expect(last[0].proxyBypassRules).toContain('one.example.org')
     expect(last[0].proxyBypassRules).toContain('two.example.org')
     expect(own.setProxy).toHaveBeenCalledTimes(3)
+  })
+
+  it('turns off the DNS hints of every page, which look names up past the proxy', () => {
+    guardDnsHints()
+    // Blink reads its settings from this switch in each renderer; the name must be one Blink knows.
+    const [name, value] = appendSwitch.mock.calls[0] as [string, string]
+    expect(name).toBe('blink-settings')
+    expect(value.split(',')).toContain('dnsPrefetchingEnabled=false')
   })
 
   it('keeps WebRTC to the proxy in the window session, and leaves other sessions alone', async () => {
