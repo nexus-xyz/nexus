@@ -2,8 +2,9 @@ import { Ban } from 'lucide-react'
 import { type KeyboardEvent, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { Icon, Segmented, Switch } from '@/ui'
-import { artOf, choose, type Pick, useChoice } from './choice'
+import { artOf, choose, type Pick, useChoice, useThemeBackground } from './choice'
 import { useReduced } from './motion'
+import { readScene } from './pixel/scene'
 import convergence from './tiles/convergence.webp'
 import eclipse from './tiles/eclipse.webp'
 import horizon from './tiles/horizon.webp'
@@ -18,10 +19,11 @@ const MEADOW_TILE = 'linear-gradient(var(--color-meadow-sky) 45%, var(--color-me
 const NAMES: [Pick, string][] = [['none', 'None'], ['eclipse', 'Eclipse'], ['lattice', 'Lattice'], ['orbits', 'Orbits'], ['convergence', 'Convergence'], ['moire', 'Moiré'], ['horizon', 'Horizon'], ['meadow', 'Meadow'], ['daily', 'Daily']]
 
 export function Picker() {
-  const { pick, strength, motion, coloured } = useChoice()
+  const { pick, strength, motion, coloured, themeScene } = useChoice()
   const reduced = useReduced()
   const [now] = useState(() => Date.now())
-  const off = pick === 'none' && 'opacity-50'
+  const hasScene = !!readScene(useThemeBackground((s) => s.background))
+  const off = pick === 'none' && !(hasScene && themeScene) && 'opacity-50'
   const press = (event: KeyboardEvent<HTMLDivElement>) => {
     const by = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[event.key]
     if (!by) return
@@ -33,6 +35,15 @@ export function Picker() {
   return (
     <>
       <h2 className="px-1.5 pt-0.5 pb-1 text-xs text-faint">Background</h2>
+      {hasScene && (
+        <div className="mx-1.5 flex items-center gap-3 py-1.5">
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-sm text-foreground">Theme background</span>
+            <span className="text-xs text-faint">Your color theme's scene, in place of the one below</span>
+          </span>
+          <Switch label="Theme background" checked={themeScene} onCheckedChange={(themeScene) => choose({ themeScene })} />
+        </div>
+      )}
       <div role="radiogroup" aria-label="Background" className="grid grid-cols-4 gap-y-2.5 py-1.5" onKeyDown={press}>
         {NAMES.map(([id, name]) => {
           const art = artOf(id, now)

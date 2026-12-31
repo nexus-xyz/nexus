@@ -78,6 +78,28 @@ pub enum AppActions {
     None,
     Setup,
     Full,
+    /// `find_app_action` and `do_app_action` over Gateway's action relay ([`super::relayed`]): on a cloud machine,
+    /// when Gateway serves the relay.
+    Relay,
+}
+
+impl AppActions {
+    /// Which app actions a run gets. `top_level`: it has no parent; `setup`: the host reviews setup proposals;
+    /// `elsewhere`: the engine is not the person's own computer (a cloud machine); `relay`: Gateway serves the action
+    /// relay. A local engine decides as it always did; elsewhere a top-level run gets the relay when it is on.
+    pub fn decide(offered: bool, top_level: bool, setup: bool, elsewhere: bool, relay: bool) -> AppActions {
+        if !offered {
+            AppActions::None
+        } else if top_level && elsewhere && relay {
+            AppActions::Relay
+        } else if top_level {
+            AppActions::Full
+        } else if setup {
+            AppActions::Setup
+        } else {
+            AppActions::None
+        }
+    }
 }
 
 /// One run's grant. Clones share its open waits.

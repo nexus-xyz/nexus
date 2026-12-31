@@ -64,6 +64,8 @@ nexus-credentials.workspace = true
 base64 = "=0.22.1"
 # The same URL parser/version the native browser uses.
 url = "=2.5.9"
+# The public suffix list: the browser's site is a registrable domain (src/browser_routing/site.rs).
+psl = "=2.1.284"
 # Session sync's Gateway adapter (src/session_sync/gateway.rs): the HTTP client and the crypto core (`e2e`).
 nexus-client = { path = "../nexus-client" }
 # The device link's wire and transports (src/device_link/, session_sync/LINK.md).

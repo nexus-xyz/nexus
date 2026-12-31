@@ -271,6 +271,7 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
         crate::store::person::STEP,
         crate::store::schedule_person::STEP,
         crate::store::plan_back::STEP,
+        crate::store::browser_sites::STEP,
         NEXT,
     ];
     let newer = open(&dir.path().join("first.sqlite3"), NEWER);

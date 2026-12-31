@@ -22,6 +22,8 @@ function pictureOf(data: Fields): Picture | undefined {
 const REPR = /^<(?:(?:class|Figure size) [^<>\r\n]+|[^<>\r\n]+ (?:object|at (?:0x)?[\da-fA-F]+))>$/
 
 function display(data: Fields): Output | undefined {
+  // Some kernels save a display with no data before each plot. It is not an output that failed.
+  if (!Object.keys(data).length) return
   const other = Object.keys(data).find((type) => type !== 'text/plain')
   const fallback = text(data['text/plain'])
   const plain = other && fallback && REPR.test(fallback.trim()) ? undefined : fallback
@@ -38,6 +40,8 @@ function display(data: Fields): Output | undefined {
   }
   if (picture) return { kind: 'picture', picture, plain }
   if (html === '' && !plain) return
+  // A script is never run. The view says so, whatever else the output holds as text.
+  if (data['application/javascript'] !== undefined) return { kind: 'unsupported', type: 'application/javascript', plain }
   if (plain !== undefined) return { kind: 'text', from: 'result', text: plain }
   return { kind: 'unsupported', type: other ?? '' }
 }

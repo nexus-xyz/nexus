@@ -48,6 +48,15 @@ export function renameDraft(from: string, to: string) {
 export const onDraft = (key: string, listener: (text: string, here: boolean) => void) =>
   drafts.subscribe((now, was) => now[key] !== was[key] && by !== 'typing' && listener(now[key] ?? '', by === 'here'))
 
+const focus = new EventTarget()
+/** Puts the cursor in the box of `key`, in the view that shows it, with what is typed there. */
+export const focusDraft = (key: string) => void focus.dispatchEvent(new Event(key))
+/** The composer that shows `key` takes the cursor when something asks for it ([`focusDraft`]). */
+export function onFocusDraft(key: string, listener: () => void) {
+  focus.addEventListener(key, listener)
+  return () => focus.removeEventListener(key, listener)
+}
+
 /** Hears what the person types in the box of `key`, and nothing that came there another way. */
 export const onTyped = (key: string, listener: (text: string) => void) =>
   drafts.subscribe((now, was) => now[key] !== was[key] && by === 'typing' && listener(now[key] ?? ''))

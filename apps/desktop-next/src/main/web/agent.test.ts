@@ -1,107 +1,117 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
-// One yes is for one site. The tabs are stand-ins; dev/desktop/browser.ts does the same on real pages.
+// The Browser keeps the word of Nexus's gate (nexus-workbench/src/browser_routing/gate.rs): it reads and drives no
+// page whose host has no yes. The tabs are stand-ins; dev/desktop/browser.ts does the same on real pages.
 
 vi.mock('electron', () => ({ app: { isPackaged: true, on: vi.fn() } }))
 vi.mock('../log', () => ({ log() {} }))
 vi.mock('../notify', () => ({ tellOfAsk() {} }))
-vi.mock('./page', () => ({ onPage: async () => ({ text: 'words', elements: [] }) }))
+/** What the page script did, by what it was asked. */
+let done: string[] = []
+/** The words of the control under each click. */
+let control = { text: 'Next', label: '', title: '', outer: '<button>Next</button>' }
+vi.mock('./page', () => ({
+  onPage: async (tab: { url: string }, call: string, ...rest: unknown[]) => {
+    done.push([call, ...rest.slice(0, 1)].join(' '))
+    if (call === 'control') return { ...control, page: { url: tab.url } }
+    if (call === 'describe') return { type: 'text', name: 'q' }
+    return call === 'read' ? { text: 'words', elements: [] } : 'ok'
+  },
+}))
 const { Agent } = await import('./agent')
-const { yesSite } = await import('./rules')
+const { CHANGED, REPLY_FIELD, UNCHECKED, UNSAID } = await import('./rules')
 
 interface FakeTab {
   id: number
   url: string
-  yes: Set<string>
+  used: boolean
   logs: unknown[]
   contents: object
 }
 /** Where an address leads. */
 let leads: Record<string, string> = {}
-let asked: string[] = []
-let answers: string[] = []
-beforeEach(() => void ((leads = {}), (asked = []), (answers = [])))
+beforeEach(() => void ((leads = {}), (done = []), (control = { text: 'Next', label: '', title: '', outer: '<button>Next</button>' })))
 
 function setUp() {
   const tabs: FakeTab[] = []
-  const yes = new Set<string>()
-  let last = ''
   const browser = {
     session: 's',
     tabs,
-    yes,
     active: null as FakeTab | null,
-    agent: { allowed: false, paused: false, doing: null, ask: null as { id: string; site: string } | null, handOver: null },
-    covers: (tab: FakeTab) => yesSite(tab.url) !== '' && (yes.has(yesSite(tab.url)) || tab.yes.has(yesSite(tab.url))),
+    agent: { allowed: false, paused: false, doing: null, handOver: null },
     find: (id: unknown) => tabs.find((tab) => tab.id === id),
     newTab(url: string | null) {
-      const contents = { setBackgroundThrottling() {}, isDestroyed: () => false, isLoadingMainFrame: () => false, getTitle: () => 'title' }
-      const tab = { id: tabs.length + 1, url: url ?? '', yes: new Set<string>(), logs: [], contents }
+      const contents = { setBackgroundThrottling() {}, isDestroyed: () => false, isLoadingMainFrame: () => false, getTitle: () => 'title', stop() {} }
+      const tab = { id: tabs.length + 1, url: url ?? '', used: false, logs: [], contents }
       tabs.push(tab)
       return (browser.active = tab)
     },
     select: (tab: FakeTab) => void (browser.active = tab),
     wake: () => false,
     go: (tab: FakeTab, url: string) => void (tab.url = leads[url] ?? url),
-    changed() {
-      const { ask } = browser.agent
-      if (!ask || ask.id === last) return
-      last = ask.id
-      asked.push(ask.site)
-      queueMicrotask(() => agent.say((answers.shift() ?? 'allow-tab') as 'deny', ask.id))
-    },
+    changed() {},
   }
   const agent = new Agent(browser as never, () => {}, () => {})
   const run = (tool: string, args: object = {}) => agent.run(tool, args, new AbortController().signal) as Promise<Record<string, unknown>>
   return { browser, tabs, run, agent }
 }
+const gate = (hosts: string[], purchase: unknown = null, all = false) => ({ _nexus: { all, hosts, purchase } })
 
-it('asks again for another site, in the same tab and in a new one', async () => {
+it('does nothing that no gate checked', async () => {
   const { run, tabs } = setUp()
-  await run('browser_open', { url: 'https://docs.example/' })
-  await run('browser_open', { url: 'https://www.docs.example/more' })
-  await run('browser_new_tab', { url: 'https://docs.example/' })
-  expect(asked).toEqual(['docs.example'])
-  await run('browser_open', { url: 'https://mail.example/' })
-  answers = ['deny']
-  await expect(run('browser_new_tab', { url: 'https://bank.example/' })).rejects.toThrow(/declined/)
-  expect(asked).toEqual(['docs.example', 'mail.example', 'bank.example'])
-  expect(tabs.map(({ url }) => url)).toEqual(['https://www.docs.example/more', 'https://mail.example/'])
+  await expect(run('browser_open', { url: 'https://docs.example/' })).rejects.toThrow(UNCHECKED)
+  expect(tabs).toEqual([])
 })
 
-it('asks after a redirect, before it tells what is there', async () => {
+it('opens no page on a host without a yes, and opens it with one', async () => {
+  const { run, tabs } = setUp()
+  expect(await run('browser_open', { url: 'https://docs.example/', ...gate([]) })).toEqual({ [REPLY_FIELD]: 'site', url: 'https://docs.example/', done: false })
+  expect(tabs).toEqual([])
+  expect(await run('browser_open', { url: 'https://docs.example/', ...gate(['docs.example']) })).toMatchObject({ url: 'https://docs.example/', tab: 1 })
+  expect(await run('browser_open', { url: 'https://bank.example/', ...gate([], null, true) })).toMatchObject({ url: 'https://bank.example/' })
+})
+
+it('tells nothing of a page that moved to a host without a yes, and reads it only after one', async () => {
   const { run } = setUp()
   leads = { 'https://docs.example/go': 'https://bank.example/account' }
-  answers = ['allow-session', 'deny']
-  await expect(run('browser_open', { url: 'https://docs.example/go' })).rejects.toThrow(/declined/)
-  expect(asked).toEqual(['docs.example', 'bank.example'])
-  const { tabs } = (await run('browser_tabs')) as { tabs: { url?: string }[] }
-  expect(tabs[0]).not.toHaveProperty('url')
-  answers = ['deny']
-  await expect(run('browser_read')).rejects.toThrow(/declined/)
+  expect(await run('browser_open', { url: 'https://docs.example/go', ...gate(['docs.example']) })).toEqual({ [REPLY_FIELD]: 'site', url: 'https://bank.example/account', done: true, result: { tab: 1 } })
+  const { tabs } = (await run('browser_tabs', gate(['docs.example']))) as { tabs: { url: string; title?: string; agentAllowed: boolean }[] }
+  expect(tabs[0]).toMatchObject({ url: 'bank.example', agentAllowed: false })
+  expect(tabs[0]).not.toHaveProperty('title')
+  expect(await run('browser_read', gate(['docs.example']))).toMatchObject({ [REPLY_FIELD]: 'site', done: false })
+  expect(done).toEqual([])
+  expect(await run('browser_read', gate(['bank.example']))).toMatchObject({ text: 'words', tab: 1 })
 })
 
-it('counts for the site that was asked for, when the page moves on while the person thinks', async () => {
+it('refuses a click whose control says buy when the agent said nothing about a purchase', async () => {
   const { run, browser } = setUp()
-  const tab = browser.newTab('https://docs.example/')
-  const { changed } = browser
-  browser.changed = () => {
-    if (browser.agent.ask?.site === 'docs.example') tab.url = 'https://bank.example/'
-    changed()
-  }
-  answers = ['allow-tab', 'deny']
-  await expect(run('browser_read')).rejects.toThrow(/declined/)
-  expect(asked).toEqual(['docs.example', 'bank.example'])
+  browser.newTab('https://shop.example/item')
+  control = { text: 'Buy now', label: '', title: '', outer: '<button>Buy now</button>' }
+  await expect(run('browser_click', { selector: '#b', ...gate(['shop.example'], 'unsaid') })).rejects.toThrow(UNSAID)
+  expect(done).toEqual(['control #b'])
+  expect(await run('browser_click', { selector: '#b', ...gate(['shop.example'], 'no') })).toMatchObject({ result: 'ok' })
+  expect(done).toContain('click #b')
 })
 
-it('for the session, covers every tab on that site and no other site', async () => {
+it('asks the gate to confirm a purchase, and clicks only the control the person said yes to', async () => {
   const { run, browser } = setUp()
-  answers = ['allow-session']
-  await run('browser_open', { url: 'https://docs.example/' })
-  const other = browser.newTab('https://docs.example/other')
-  await run('browser_read', { tab: other.id })
-  expect(asked).toEqual(['docs.example'])
-  const bank = browser.newTab('https://bank.example/')
-  await run('browser_read', { tab: bank.id })
-  expect(asked).toEqual(['docs.example', 'bank.example'])
+  browser.newTab('https://shop.example/item')
+  const asked = await run('browser_click', { selector: '#b', ...gate(['shop.example'], 'check') })
+  expect(asked).toMatchObject({ [REPLY_FIELD]: 'purchase', url: 'https://shop.example/item' })
+  expect(done).toEqual(['control #b'])
+  control = { ...control, text: 'Pay $500' }
+  await expect(run('browser_click', { selector: '#b', ...gate(['shop.example'], { confirmed: asked.control }) })).rejects.toThrow(CHANGED)
+  control = { ...control, text: 'Next' }
+  expect(await run('browser_click', { selector: '#b', ...gate(['shop.example'], { confirmed: asked.control }) })).toMatchObject({ result: 'ok' })
+})
+
+it('keeps the tabs of the agent when the person takes over, and goes on after Resume', async () => {
+  const { run, agent, browser } = setUp()
+  await run('browser_open', { url: 'https://docs.example/', ...gate(['docs.example']) })
+  agent.say('take-over')
+  expect(browser.agent.paused).toBe(true)
+  const read = run('browser_read', gate(['docs.example']))
+  agent.say('resume')
+  expect(await read).toMatchObject({ text: 'words' })
+  expect(browser.tabs[0]!.used).toBe(true)
 })

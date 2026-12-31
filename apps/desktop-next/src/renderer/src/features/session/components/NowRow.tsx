@@ -1,5 +1,6 @@
 import { type Row, useLive } from '@/models/sessions'
 import { CallPicture } from './CallLogo'
+import { LiveMark } from './LiveMark'
 import { callNow, LiveCall, liveCall } from './LiveCall'
 import { CardRow } from './StepRow'
 
@@ -12,7 +13,7 @@ export function NowRow({ session }: { session: string }) {
   return (
     // The last line says it to a screen reader (NowLine).
     <div aria-hidden>
-      <CardRow picture={<CallPicture of={call === THINKS ? 'thought' : 'other'} />} run="running">
+      <CardRow picture={call === THINKS ? <span className="-mx-px"><LiveMark session={session} /></span> : <CallPicture of="other" />} run="running">
         <LiveCall call={call} className="gap-1.5" />
       </CardRow>
     </div>

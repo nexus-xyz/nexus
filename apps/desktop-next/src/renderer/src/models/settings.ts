@@ -102,6 +102,7 @@ const usePhoneNow = deviceStore(() => ({ is: phone?.matches ?? false }))
 phone?.addEventListener('change', ({ matches }) => usePhoneNow.setState({ is: matches }))
 export const usePhone = () => usePhoneNow((s) => s.is)
 export const isPhone = () => usePhoneNow.getState().is
+export const onPhone = (hears: () => void) => usePhoneNow.subscribe(hears)
 
 export function useSidebarShown(): boolean {
   const chosen = useSettings((s) => s.sidebar)

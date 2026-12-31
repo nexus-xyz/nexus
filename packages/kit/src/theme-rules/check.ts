@@ -1,5 +1,6 @@
 // What a check answers, in the shared fixtures' terms (packages/kit/fixtures/theme-rules).
 import { checkAccount, checkAccountWrite, resolveAccount } from "./account";
+import { backgroundJson } from "./background";
 import { accountThemeJson, checkAccountTheme } from "./account-theme";
 import { type Json, type JsonObject, toJson } from "./json";
 import { type Layout, layoutJson, parseLayout } from "./layout";
@@ -35,7 +36,10 @@ export function refused(refusals: readonly Refusal[]): ThemeRulesRefusal {
   };
 }
 
-/** A theme's fields: its modes, whether it has a layout, each mode as stored, the layout as stored. */
+/**
+ * A theme's fields: its modes, whether it has a layout, each mode as stored, the layout as stored, whether it has a
+ * background and the background as stored.
+ */
 function themeFields(theme: Theme): JsonObject {
   return {
     modes: [...(theme.light ? ["light"] : []), ...(theme.dark ? ["dark"] : [])],
@@ -43,6 +47,8 @@ function themeFields(theme: Theme): JsonObject {
     light: theme.light ? modeJson(theme.light) : null,
     dark: theme.dark ? modeJson(theme.dark) : null,
     layoutJson: theme.layout ? layoutJson(theme.layout) : null,
+    background: theme.background !== null,
+    backgroundJson: theme.background ? backgroundJson(theme.background) : null,
   };
 }
 
@@ -91,7 +97,8 @@ function fields(kind: string, input: Json): JsonObject | Refusal[] {
  * `input` checked as `kind`: `{ ok: true, ... }`, or `{ ok: false, code, at, codes, refusals }`.
  *
  * - `account_theme`: answers `name`, `modes`, `layout` (whether it carries one), each mode as stored (`light`,
- *   `dark`), the layout as stored (`layoutJson`) and the whole theme as stored (`json`).
+ *   `dark`), the layout as stored (`layoutJson`), `background` (whether it carries one), the background as stored
+ *   (`backgroundJson`) and the whole theme as stored (`json`).
  * - `catalog_manifest`: the same theme fields, without `name` and `json`.
  * - `layout`: `focus`, `tools` and the layout as stored (`json`).
  * - `account`: `imported` (how many), `worn` (an id, or `null` for Nexus's own look) and a worn theme's fields.

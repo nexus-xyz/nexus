@@ -12,6 +12,11 @@ import { call, platform } from '@/services/platform'
 import { Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 import { copiesOf } from './words'
 
+/** A folder of this project, such as one that holds several of its repositories: its trust, as the project menu's. */
+const FolderTrust = ({ folder, name }: { folder: string; name: string }) => (
+  <IconButton size="sm" icon={Shield} label={`Trust and memory for ${name}`} onClick={() => openOverlay('folder-settings', { project: folder })} />
+)
+
 /** The project's repositories on this computer. The person's own, admin or not. */
 export function Here({ project }: { project: GatewayProject }) {
   const local = useLists((s) => s.projects).filter(({ server }) => server === 'local')
@@ -40,10 +45,12 @@ export function Here({ project }: { project: GatewayProject }) {
       {active && <Row label="Project folder" hint={paths?.[active.id] ?? active.name}>
         <Button size="sm" onClick={() => setChanging(!changing)}>{changing ? 'Cancel' : 'Change'}</Button>
         <Button size="sm" variant="ghost" onClick={() => useCopy.put(project.id, undefined)}>Forget</Button>
+        <FolderTrust folder={active.id} name={active.name} />
       </Row>}
       {(!active || changing) && folders.map(({ id, name }) => (
         <Row key={id} label={paths?.[id] ?? name}>
           <Button size="sm" onClick={() => { useCopy.put(project.id, id); setChanging(false) }}>Use this folder</Button>
+          <FolderTrust folder={id} name={name} />
         </Row>
       ))}
       {project.repos.map((repo) => {

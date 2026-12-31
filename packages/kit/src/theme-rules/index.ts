@@ -8,10 +8,11 @@
  *
  * The rules read a JavaScript value, not JSON text, so three differences from Rust stay. No theme the server stores
  * meets them.
- * - `"version": 1.0` reads as `1` and passes; Rust refuses it as `bad_version`.
+ * - `"version": 1.0` reads as `1` and passes; Rust refuses it as `bad_version`. So does a background size written
+ *   `384.0`, which Rust refuses as `bad_size`.
  * - An object lists integer-like keys (`"0"`) first, so with two unknown keys the first refusal can differ.
- * - `contentHash` writes a whole float (`1.0`) as `1`. The only float a stored theme holds is `layout.focus.width`,
- *   from 0.3 to 0.7, never whole.
+ * - `contentHash` writes a whole float (`1.0`) as `1`. The floats a stored theme holds are `layout.focus.width`, from
+ *   0.3 to 0.7, never whole, and a background's `horizon`, `clouds` and `wind`, which Rust stores whole as integers.
  */
 import { check, type ThemeRulesAnswer, type ThemeRulesKind } from "./check";
 import { contrast as contrastOf, parse, parseCss } from "./colour";

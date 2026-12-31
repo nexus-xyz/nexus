@@ -106,7 +106,7 @@ describe("the settings' list", () => {
       ['General', 'General', 'External shares'],
       ['People', 'Members', 'Teams'],
       ['Usage and billing', 'Usage', 'Calls', 'Coding agents', 'Cloud', 'Budgets', 'Billing'],
-      ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Providers'],
+      ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Provider prices'],
       ['Policies: Bots and meetings'],
       ['Policies: Connectors'],
       ['Policies: Cloud machines'],
@@ -318,6 +318,7 @@ const WANTED: [string, string][] = [
   ['default model', 'model-policy:default-model'],
   ['block a model', 'model-policy:rules'],
   ['gemini key', 'providers'],
+  ['provider prices', 'model-providers'],
   ['web search', 'general:web-search'],
   ['public links', 'general:sharing'],
   ['external shares', 'external-shares'],
@@ -337,6 +338,9 @@ const WANTED: [string, string][] = [
 
 describe('the search', () => {
   const first = (query: string, who = access()) => search(layout(settingsSections.all(), who), who, query)
+  it('finds both provider tabs by the shared search word', () => {
+    expect(first('providers').map(({ key }) => key)).toEqual(expect.arrayContaining(['providers', 'model-providers']))
+  })
   it('takes what people type to its setting', () => {
     queryClient.setQueryData(['connections', 'catalog'], ['GitHub', 'Notion', 'Gmail', 'Slack'].map((name) => ({ id: name.toLowerCase(), name, purpose: '' })))
     useSchedules.setState({ list: [{ id: 'sch_checks', title: 'Nightly checks' } as Schedule] })
@@ -345,6 +349,11 @@ describe('the search', () => {
       return keys[0] === to ? [] : [`${query}: ${to}, not ${keys.slice(0, 4).join(' | ')}`]
     })
     expect(wrong).toEqual([])
+  })
+  it('finds what agents may do in the app only on a Gateway that relays it', () => {
+    const top = (who: Access) => first('what bots may do in the app', who).map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
+    expect(top(access({ features: { actionRelay: true } }))).toBe('agent-actions:bots')
+    expect(top(access())).not.toBe('agent-actions:bots')
   })
   it('finds the own cloud only for who may change it, on a Gateway that offers one', () => {
     const daytona = () => first('daytona').map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]

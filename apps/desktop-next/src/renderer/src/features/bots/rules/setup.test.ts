@@ -61,6 +61,17 @@ describe('when the proposed triggers would fire', () => {
     expect(words([event(0, [], 'unknown')], [0])?.none).toBe('No recent events to show')
     expect(words([event(0, [])], [0])?.none).toBe('No recent events to show')
   })
+  it('shows the first run and the runs a day of a schedule that runs more than once every day', () => {
+    const hourly = ['2026-12-21T13:00:00Z', '2026-12-21T14:00:00Z', '2026-12-21T15:00:00Z']
+    const perDay = (cron: string) => lines({ add: [trigger({ schedule: { cron, timezone: '' } })] })[0]!.perDay
+    expect(previewWords({ triggers: [time(0, ...hourly)] }, [0], 'UTC', now, perDay('0 * * * *'))).toMatchObject({ next: ['Today 13:00'], perDay: 24 })
+    // Three runs an hour apart, but only three a day: the count comes from the schedule, not the gaps.
+    expect(perDay('0 9,10,11 * * *')).toBe(3)
+    // Once a day, or only on some days: the dates say more than a count.
+    expect(perDay('0 9 * * *')).toBeUndefined()
+    expect(perDay('0 * * * 1-5')).toBeUndefined()
+    expect(perDay('not a cron')).toBeUndefined()
+  })
   it('says nothing of a line that the preview does not cover', () => {
     expect(words([time(0, '2026-12-22T12:00:00Z')], [1])).toBeUndefined()
     expect(words([time(0)], [0])).toBeUndefined()

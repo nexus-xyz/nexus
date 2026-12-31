@@ -19,7 +19,7 @@ export function AgentSteps({ rows, session }: { rows: readonly Row[]; session: s
   const own = useMemo(() => agentFolder(rows), [rows])
   return (
     <Folder value={own ?? above}>
-      <div className="flex flex-col gap-0.5 pl-[38px]">
+      <div className="flex flex-col gap-0.5">
         {items.map((item) =>
           item.kind === 'row' ? <RowView key={item.key} row={item.row} session={session} /> : item.kind === 'agents' ? <AgentGroup key={item.key} rows={item.rows} session={session} /> : (
             // Its marks stand under the words of the sub-agent, where its text does.

@@ -5,8 +5,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useCopy, usePlaceChoice, localStart } from '@/models/copies'
 import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
-import { Chip, Composer, filesOf, OpensDown, ownerAndName, OWN_NO_FILES, type ProjectFiles, sendBox, useFiles } from '@/features/composer'
-import { ProjectChips } from '@/features/ide'
+import { Chip, Composer, filesOf, StartBox, ownerAndName, OWN_NO_FILES, type ProjectFiles, sendBox, useFiles } from '@/features/composer'
+import { OpenEditor, ProjectChips } from '@/features/ide'
 import { Gauge, LowPlan, type Paying } from '@/features/gauge'
 import { LocalBanner, MissesInstalled } from '@/features/local-banner'
 import { NeedsAccount } from '@/features/needs-account'
@@ -27,6 +27,7 @@ import { pickRepository, repoGoes, usePickedRepository } from '@/models/reposito
 import { Slot } from '@/models/registry/Slot'
 import { makeWorkspace, useWorkspace } from '@/models/sessions/noProject'
 import { CLOUD_ALONE } from '@/models/sessions/place'
+import { usePhone } from '@/models/settings'
 import { useSaysProject } from '@/models/workbench/place'
 import { core } from '@/services/core'
 import { LogoMark, Pills, Turning } from '@/ui'
@@ -118,6 +119,7 @@ export function Home({ project: asked }: { project?: string }) {
   const without = standing === 'none'
   const notYet = !!useCloudNotYet()
   /** They reached for the cloud without an account, or in an organization it does not take. The session stays on this computer meanwhile. */
+  const phone = usePhone()
   const [reached, setReached] = useState(false)
   const { section, cloud: wantsCloud } = usePicked()
   const inCloud = none && signedIn && ((wantsCloud && !notYet) || (!local && !comes))
@@ -337,34 +339,53 @@ export function Home({ project: asked }: { project?: string }) {
       : undefined
   /** The same words, in the project's folder here. A start that waits for a plan is not sent then. */
   const here = byPlan && platform().has.localEngine && picked && <RunHere key={key} project={key} onPick={(id) => (answer(undefined), split ? choosePlace({ where: { kind: 'local' } }) : pick(id))} />
+  // On a phone what keeps it from starting stands over the message box: it comes into sight when it is said.
+  useEffect(() => {
+    const said = steps.current
+    if (!phone || !said) return
+    let was = said.offsetHeight
+    const sees = new ResizeObserver(() => {
+      if (said.offsetHeight > was) said.scrollIntoView({ block: 'end' })
+      was = said.offsetHeight
+    })
+    sees.observe(said)
+    return () => sees.disconnect()
+  }, [phone])
+
+  /** The other choices of where it runs. A phone has them behind one press. */
+  const rest = (
+    <>
+      {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setChosen({}), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}
+      {repo && !like && !cut && <Chip icon={Cloud}>Cloud</Chip>}
+      {!cut && (!none || awaited || unnamed) && !own && !(repo && !like) && !(start.error && !start.data) && <PlaceChip start={start.data} onChoose={choosePlace} joined={split ? target.local ? 'local' : 'cloud' : undefined} onCloud={without || notYet ? () => setReached(true) : undefined} review={chosen.review ?? undefined} />}
+      <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
+    </>
+  )
   return (
     <>
       <ArtBehind />
-      <ProjectChips />
+      <ProjectChips end={phone && <BackgroundButton />} />
       <div className="scroll-y relative flex min-h-0 flex-1 flex-col">
         {/* The message box is in the middle of the window, a little above it as the eye likes: not it and the title together.
             It stays there: more lines, a word under it or a list go down from it and move nothing. */}
-        <div className="h-[calc(45%-130px)] min-h-12 shrink-0" />
-        <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12 phone:px-4">
+        <div className="h-[calc(45%-130px)] min-h-12 shrink-0 phone:hidden" />
+        <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12 phone:grow phone:px-3 phone:pb-0">
           {/* At a cold start the page is there at once: the mark turns until the sidebar's lists are in. */}
-          <div data-title className="flex flex-col">
+          <div data-title className="flex flex-col phone:grow phone:justify-center phone:py-6">
           <Turning turn={loading ? 'animate-spin' : ''} className="self-center text-foreground"><LogoMark className="size-8" /></Turning>
-          <h1 className="mt-2 mb-5 text-center text-lg text-foreground">What should we build?</h1>
+          <h1 className="mt-2 mb-5 text-center text-lg text-foreground phone:mb-0">What should we build?</h1>
           </div>
-          <OpensDown>
+          <StartBox>
           <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => ((unsure || waits) && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} brief="Build anything" onSend={send} where={
             <>
               <ProjectChip project={group ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
-              {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setChosen({}), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}
-              {repo && !like && !cut && <Chip icon={Cloud}>Cloud</Chip>}
-              {!cut && (!none || awaited || unnamed) && !own && !(repo && !like) && !(start.error && !start.data) && <PlaceChip start={start.data} onChoose={choosePlace} joined={split ? target.local ? 'local' : 'cloud' : undefined} onCloud={without || notYet ? () => setReached(true) : undefined} review={chosen.review ?? undefined} />}
-              <SectionChip section={section} onPick={(section) => usePicked.setState({ section })} />
+              {!phone && rest}
             </>
-          }>
+          } rest={<>{rest}<OpenEditor /></>}>
             {!cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
-          </OpensDown>
-          <div ref={steps}>
+          </StartBox>
+          <div ref={steps} className="phone:order-1 phone:scroll-mb-40 phone:pb-1">
           <div data-step className="rounded-lg empty:hidden">
           {missing && <Suspense><MissingCopy key={key} project={key} cloud={() => choosePlace({ where: { kind: 'cloud' } })} /></Suspense>}
           {project?.server === 'local' && !askCopy && !none && start.data?.start.where.value.kind === 'local' && !start.data.start.worktree.value && start.data.choices.worktree.includes(true) && (
@@ -417,7 +438,7 @@ export function Home({ project: asked }: { project?: string }) {
           <Starters inProject={!none} />
         </div>
       </div>
-      <BackgroundButton />
+      {!phone && <BackgroundButton />}
     </>
   )
 }

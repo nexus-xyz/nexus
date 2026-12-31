@@ -24,7 +24,27 @@ const review = (keys: boolean) => ({
   },
 })
 
+const spacing = (keys: boolean) => ({
+  path,
+  run: async (page: Page) => {
+    const reject = page.getByRole('button', { name: 'Reject…', exact: true })
+    if (keys) await reject.press('Enter')
+    else await reject.click()
+    await page.getByRole('textbox', { name: 'Reason' }).waitFor()
+    for (const words of [/Read this carefully before you approve/, /Give a reason, so the author knows/]) {
+      const spacing = await page.getByText(words).evaluate((text) => {
+        const note = text.parentElement!
+        const gap = note.nextElementSibling!.getBoundingClientRect().top - note.getBoundingClientRect().bottom
+        return { gap, expected: parseFloat(getComputedStyle(note.parentElement!).rowGap) }
+      })
+      assert.equal(spacing.gap, spacing.expected, 'Use the same gap after each note')
+    }
+  },
+})
+
 export default {
+  spacing: spacing(false),
+  'spacing-keys': spacing(true),
   review: review(false),
   'review-keys': review(true),
   withdraw: {

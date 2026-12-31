@@ -4,7 +4,7 @@ import { setPlatform } from '@/services/platform'
 import { chosenPalette, nexusColours } from './chosenPalette'
 
 const background = vi.hoisted(() => vi.fn())
-vi.mock('@/features/backgrounds', () => ({ restoreBackground: background }))
+vi.mock('@/features/backgrounds', () => ({ restoreBackground: background, wearThemeBackground: () => {} }))
 
 beforeAll(async () => {
   // Main with this one window: Restore asks it, and it pushes Restore back (everyWindow.test.ts has two).

@@ -1,16 +1,17 @@
+import { X } from 'lucide-react'
 import { useState } from 'react'
 import { updateNow } from '@/models/connection'
 import { failed } from '@/models/notices'
 import type { LocalProblem, LocalUpdate } from '@shared/contract'
 import { UPDATE_NOW, waitsWords } from '@shared/engineUpdate'
 import { call } from '@/services/platform'
-import { Button, Pill } from '@/ui'
+import { Button, IconButton, Pill } from '@/ui'
 import { DOWNLOAD, problemWords } from './words'
 
 // What is seldom there, so it is not in the page's first load.
 
-/** A new version waits for what still works here, and comes by itself. `closed`: the app is too new to show those sessions. */
-export function UpdateWaits({ update, closed }: { update: LocalUpdate; closed: boolean }) {
+/** A new version waits for what still works here, and comes by itself. `closed`: the app is too new to show those sessions. `dismiss`: hides the line. */
+export function UpdateWaits({ update, closed, dismiss }: { update: LocalUpdate; closed: boolean; dismiss?: () => void }) {
   const [pressed, setPressed] = useState(false)
   const press = () => {
     setPressed(true)
@@ -30,6 +31,7 @@ export function UpdateWaits({ update, closed }: { update: LocalUpdate; closed: b
       <Button size="sm" loading={pressed} onClick={press}>
         Update now
       </Button>
+      {dismiss && <IconButton size="sm" icon={X} label="Dismiss" onClick={dismiss} />}
     </Pill>
   )
 }

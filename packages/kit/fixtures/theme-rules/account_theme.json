@@ -1,6 +1,6 @@
 {
   "suite": "account_theme",
-  "about": "A theme as the account keeps it: version 1, a name, an optional description, light and/or dark in the web app's token names, an optional layout. `light`/`dark` are the colours as stored (lower-case hex), `layoutJson` the layout as stored. `codes` lists every refusal, in any order.",
+  "about": "A theme as the account keeps it: version 1, a name, an optional description, light and/or dark in the web app's token names, an optional layout, an optional background. `light`/`dark` are the colours as stored (lower-case hex), `layoutJson` the layout as stored, `backgroundJson` the background as stored. `codes` lists every refusal, in any order.",
   "cases": [
     {
       "name": "a dark-only theme with a translucent fill",
@@ -136,6 +136,21 @@
       "name": "a layout written as null is refused",
       "input": { "version": 1, "name": "Layout null", "dark": { "nx-bg": "#101820" }, "layout": null },
       "expect": { "ok": false, "code": "not_object" }
+    },
+    {
+      "name": "an account theme may carry a background",
+      "input": { "version": 1, "name": "Dusk", "dark": { "nx-bg": "#101820" }, "background": { "kind": "pixel-scene", "scene": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "mask": "sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "size": [384, 216], "horizon": 0.514, "sky": ["#24193F", "#4e2a66", "#b9466a", "#f8bd92"], "clouds": 1.1, "wind": 0.5 } },
+      "expect": { "ok": true, "name": "Dusk", "background": true, "layout": false, "backgroundJson": { "kind": "pixel-scene", "scene": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "mask": "sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "size": [384, 216], "horizon": 0.514, "sky": ["#24193f", "#4e2a66", "#b9466a", "#f8bd92"], "clouds": 1.1, "wind": 0.5 } }
+    },
+    {
+      "name": "a wrong background is refused after the colours pass",
+      "input": { "version": 1, "name": "Dusk", "dark": { "nx-bg": "#101820" }, "background": { "kind": "pixel-scene", "scene": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "mask": "sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "size": [384, 216], "horizon": 0.514, "sky": ["#24193f", "orange"], "clouds": 1.1, "wind": 0.5 } },
+      "expect": { "ok": false, "code": "bad_sky", "at": "background.sky.1", "codes": ["bad_sky"] }
+    },
+    {
+      "name": "a background with a field it may not hold",
+      "input": { "version": 1, "name": "Dusk", "dark": { "nx-bg": "#101820" }, "background": { "kind": "pixel-scene", "scene": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "mask": "sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "size": [384, 216], "horizon": 0.514, "sky": ["#24193f", "#f8bd92"], "clouds": 1.1, "wind": 0.5, "shader": "void main() {}" } },
+      "expect": { "ok": false, "code": "bad_background", "at": "background.shader" }
     }
   ]
 }

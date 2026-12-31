@@ -100,6 +100,7 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
             tool_use_id: None,
             at: now_ms(),
             ui: None,
+            nexus: None,
         },
     );
     let lease = wb.lease();
@@ -149,6 +150,7 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
             tool_use_id: None,
             at: asked,
             ui: None,
+            nexus: None,
         },
     );
     let lease = wb.lease();

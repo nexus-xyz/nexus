@@ -107,8 +107,8 @@ function ForYou({ cards: { needs, ready, done }, inbox, unread }: { cards: Retur
     <div className="@container">
       {failure}
       {count > 0 && (
-        <section aria-label="Needs you" className="mb-9">
-          <Head count={count}>Needs you</Head>
+        <section aria-label="Needs input" className="mb-9">
+          <Head count={count}>Needs input</Head>
           <AnimatedList as="ul" className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
             {needs.map((card) => (
               <SessionCard key={card.session} card={card} />

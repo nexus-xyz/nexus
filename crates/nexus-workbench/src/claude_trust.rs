@@ -132,6 +132,18 @@ impl Found {
         self.hooks > 0 || self.allowed > 0 || self.mcp_servers > 0 || self.other || self.extras > 0 || self.plugins > 0
     }
 
+    /// This and `more` together: what one answer turns on in several folders.
+    fn plus(self, more: Found) -> Found {
+        Found {
+            hooks: self.hooks + more.hooks,
+            allowed: self.allowed + more.allowed,
+            mcp_servers: self.mcp_servers + more.mcp_servers,
+            other: self.other || more.other,
+            extras: self.extras + more.extras,
+            plugins: self.plugins + more.plugins,
+        }
+    }
+
     /// "3 hooks, 2 pre-approved commands, 1 MCP server", then "other settings" and the skills, subagents and slash
     /// commands when there are.
     pub fn summary(&self) -> String {
@@ -643,12 +655,23 @@ pub struct Place<'a> {
 }
 
 impl Place<'_> {
+    /// The checkout the session's folder is compared with: the project's folder, or in a folder that holds several
+    /// repositories, the repository the session's worktree was made from (`<worktrees>/<repository>/<branch>`). Such a
+    /// folder has no settings of its own, and the person's answer for it covers each of its repositories.
+    pub(crate) fn checkout(self) -> PathBuf {
+        if self.folder == self.root {
+            return self.root.to_path_buf();
+        }
+        crate::worktree_repo(self.root, self.folder)
+    }
+
     pub(crate) fn limits_settings(self, turned_on: impl Fn(&Path) -> Option<BTreeSet<String>>) -> bool {
-        self.review
-            || self.trusted != Some(true)
-            || (self.folder != self.root
-                && turned_on(self.folder)
-                    .is_none_or(|items| !items.is_subset(&turned_on(self.root).unwrap_or_default())))
+        if self.review || self.trusted != Some(true) {
+            return true;
+        }
+        let checkout = self.checkout();
+        self.folder != checkout
+            && turned_on(self.folder).is_none_or(|items| !items.is_subset(&turned_on(&checkout).unwrap_or_default()))
     }
 }
 
@@ -784,7 +807,11 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
         args: setting_sources(None),
         notice,
         // A review branch's text comes from the pull request's author: the person's own checkout stands in for it.
-        instructions: project_instructions(if place.review { place.root } else { place.folder }),
+        instructions: project_instructions(&if place.review {
+            place.checkout()
+        } else {
+            place.folder.to_path_buf()
+        }),
         ..Launch::default()
     }
 }
@@ -830,12 +857,28 @@ impl Workbench {
         let project = store
             .project(project_id)?
             .ok_or_else(|| "That project is no longer open.".to_string())?;
+        let trusted = store.claude_trust(project_id)?;
+        drop(store);
+        // A folder that holds several repositories is asked about once for all of them: what each would turn on.
+        let root = Path::new(&project.path);
+        let folders: Vec<PathBuf> = if crate::git::in_repo(root) {
+            vec![root.to_path_buf()]
+        } else {
+            std::iter::once(root.to_path_buf())
+                .chain(crate::repo_names(root).into_iter().map(|name| root.join(name)))
+                .collect()
+        };
+        let all = |scan: fn(&Path) -> Found| {
+            folders
+                .iter()
+                .fold(Found::default(), |sum, folder| sum.plus(scan(folder)))
+        };
         Ok(ClaudeTrust {
-            trusted: store.claude_trust(project_id)?,
-            found: scan(Path::new(&project.path)),
-            opencode: scan_opencode(Path::new(&project.path)),
+            trusted,
+            found: all(scan),
+            opencode: all(scan_opencode),
             #[cfg(feature = "muse")]
-            muse: crate::muse::scan(Path::new(&project.path)),
+            muse: all(crate::muse::scan),
         })
     }
 

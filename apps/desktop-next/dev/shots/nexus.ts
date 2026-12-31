@@ -52,6 +52,38 @@ const openVault = async (page: Page) => {
   await page.getByText('Use Blue Air on blueair.example').waitFor()
 }
 
+const askEach = (keyboard: boolean) => ({
+  world: 'nexus-many',
+  path: '/settings?section=assistant',
+  run: async (page: Page) => {
+    await openVault(page)
+    const ask = page.getByRole('button', { name: 'Ask each time for Rail Portugal' })
+    const revoke = page.getByRole('button', { name: 'Revoke Rail Portugal' })
+    const edge = (button: HTMLElement | SVGElement) => getComputedStyle(button).boxShadow
+    const same = (await ask.evaluate(edge)) === (await revoke.evaluate(edge))
+    if (keyboard) await ask.press('Enter')
+    else await ask.click()
+    await page.getByText('Nexus asks each time for Rail Portugal.').first().waitFor()
+    await ask.waitFor({ state: 'hidden' })
+    await revoke.waitFor()
+    assert.ok(same, 'Show both login actions as buttons')
+  },
+})
+
+const meetings = (limited: boolean) => ({
+  world: 'nexus-many',
+  path: '/settings?section=account',
+  run: async (page: Page) => {
+    await page.route('**/v1/meetings/settings', (route) => route.fulfill({ json: {
+      autoJoin: 'off', externalGuests: 'allowed', effective: { externalGuests: limited ? 'internal_only' : 'allowed' },
+    } }))
+    await page.evaluate(() => (location.hash = '#/settings?section=assistant'))
+    const guests = page.getByRole('combobox', { name: 'Meetings with outside guests' })
+    await guests.scrollIntoViewIfNeeded()
+    assert.equal(await guests.innerText(), limited ? 'Internal only' : 'Allowed')
+    assert.equal(await guests.isDisabled(), limited)
+  },
+})
 const answeredLate = (answer: 'Approve' | 'Decline', by: 'mouse' | 'keyboard') => ({
   world: 'nexus-many',
   path: '/settings?section=assistant',
@@ -544,6 +576,21 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: /^PR #482/ }).click()
       await page.getByText('Delete alert').waitFor()
+    },
+  },
+  'vault-ask': askEach(false),
+  'vault-ask-key': askEach(true),
+  'meeting-limit': meetings(true),
+  'meeting-preference': meetings(false),
+  'vault-limits': {
+    world: 'nexus-many',
+    path: '/settings?section=assistant',
+    run: async (page) => {
+      await openVault(page)
+      const card = page.getByRole('region', { name: 'Payment methods', exact: true })
+      assert.doesNotMatch(await card.innerText(), /Paper and Pens/)
+      const limits = page.getByRole('region', { name: 'Spending limits' })
+      await limits.getByText('Paper and Pens').scrollIntoViewIfNeeded()
     },
   },
   vault: { world: 'nexus-many', path: '/settings?section=assistant', run: openVault },

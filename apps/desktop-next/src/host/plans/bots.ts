@@ -8,6 +8,7 @@ import { list, obj, seg, str } from '@shared/rest/read'
 import { log } from '../log'
 import { configDir } from '../paths'
 import { type Kept, readKept } from './kept'
+import type { SignIns } from './signIns'
 
 // A personal bot on its owner's Claude plan. Nexus's server has no login for it, so a run waits in the server's queue
 // until an app of the owner asks for it (`POST /v1/bots/plan/claim`). The server then starts the run's machine, and this
@@ -71,7 +72,10 @@ export class BotRuns {
   #broke = false
   #limits: { at: number; claude?: AgentStatus } = { at: 0 }
 
-  constructor(private readonly plans: ForBots) {}
+  constructor(
+    private readonly plans: ForBots,
+    private readonly signIns?: SignIns,
+  ) {}
 
   /** At the start of the app: also a machine that was coming up when it closed gets its login. */
   begin() {
@@ -109,6 +113,8 @@ export class BotRuns {
     if (!where) return
     const { gateway, org, kept, here } = where
     for (const [session, at] of Object.entries(kept.claims)) if (Date.now() - at < YOUNG_MS && (!this.#seen.has(session) || this.plans.failed(session))) await this.#give(session)
+    // A bot's conversation and its plan workers wait for this computer's login (./signIns.ts), whether or not a run waits.
+    if (where.approvals.length && here()) await this.signIns?.look(gateway)
     if (this.#rests.gateway === gateway && Date.now() < this.#rests.until) return
     const chosen = kept.bots.includes(org)
     if (this.#at !== gateway) [this.#at, this.#looked, this.#mine] = [gateway, 0, []]

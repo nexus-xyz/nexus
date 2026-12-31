@@ -106,6 +106,8 @@ jobs:
             desktop (windows-latest) :: cargo clippy nexus-workbench tests (Windows)
             desktop (macos-latest) tests :: cargo nextest
             desktop (windows-latest) tests :: cargo nextest
+          # What Swatinem/rust-cache names them. Linux runs on our machines, which have a cache of their own.
+          CI_CACHES: v0-rust-desktop-Darwin-arm64- v0-rust-desktop-Windows_NT-x64-
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"

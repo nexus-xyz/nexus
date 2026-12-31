@@ -9,6 +9,7 @@ import { call } from '@/services/platform'
 import { Button, EmptyState, Skeleton } from '@/ui'
 import type { Anchor } from '@shared/rest/pages'
 import type { Units } from './exports'
+import { frameAddress } from './frameAddress'
 import { type FrameWatch, type Lost, watchFrame } from './frameWatch'
 import type { Deck } from './Presenter'
 import { type Hand, noteActed, type OpenCanvas } from './openCanvas'
@@ -75,7 +76,7 @@ const wantOf = ({ kind, id, version, latest }: PageAt, typed: string | undefined
   return { kind, id, name: `latest ${latest} ${typed ?? ''}`, soft: !!typed, ...(typed && kind === 'page' && { live: true }) }
 }
 
-const addressOf = ({ kind, id, version, live }: Want) => call('library.frame', { kind, id, version, live })
+const addressOf = ({ kind, id, version, live }: Want) => frameAddress({ kind, id, version, live })
 
 /**
  * A page in its own frame, and the spots a person marks in it. Until the page says that it is there, nobody sees the

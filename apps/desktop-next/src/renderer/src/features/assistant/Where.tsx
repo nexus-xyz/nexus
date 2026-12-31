@@ -49,11 +49,11 @@ export function Meetings() {
       <Row label="Join my meetings" hint="Nexus joins your Google Meet calls without a click.">
         <Select label="Join my meetings" value={now.autoJoin} disabled={save.busy} options={AUTO_JOIN.map((value) => ({ value, label: JOIN[value] }))} onValueChange={(autoJoin) => set({ autoJoin: autoJoin as Set['autoJoin'] })} />
       </Row>
-      <Row label="Meetings with outside guests" hint={now.stricter ? "Your organization's policy keeps Nexus to internal meetings." : 'Internal only keeps it out of calls with outside people.'}>
+      <Row label="Meetings with outside guests" hint={!now.stricter && 'Internal only keeps it out of calls with outside people.'} lock={now.stricter && 'Your organization allows internal meetings only.'}>
         <Select
           label="Meetings with outside guests"
-          value={now.externalGuests}
-          disabled={save.busy}
+          value={now.stricter ? 'internal_only' : now.externalGuests}
+          disabled={save.busy || now.stricter}
           options={[{ value: 'allowed', label: 'Allowed' }, { value: 'internal_only', label: 'Internal only' }]}
           onValueChange={(externalGuests) => set({ externalGuests: externalGuests as Set['externalGuests'] })}
         />

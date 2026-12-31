@@ -91,6 +91,7 @@ fn a_lost_wake_up_says_when_it_was_due_and_why_it_will_not_come() {
     assert!(ended(Some(StopReason::Stop)).contains(": the agent was stopped."));
     assert!(ended(Some(StopReason::Restart)).contains(": the agent was stopped."));
     assert!(ended(Some(StopReason::Quit)).contains(": Nexus quit."));
+    assert!(lost_notice(0, Lost::MachineStop, clock).contains(": this machine shut down."));
     assert!(ended(Some(StopReason::Idle)).contains(": Nexus stopped the idle agent."));
     assert!(ended(Some(StopReason::Move)).contains(": the session moved to a new agent process."));
     // Kept over an update.
