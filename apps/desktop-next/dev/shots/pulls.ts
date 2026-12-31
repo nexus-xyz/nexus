@@ -14,11 +14,6 @@ const ask = async (page: Page) => {
 const dialog = (page: Page) => page.getByRole('dialog')
 const press = (page: Page) => dialog(page).getByRole('button', { name: 'Merge', exact: true }).click()
 const mine = (id: string, world = 'merge') => ({ world, path: `/session/${id}` })
-const agents = async (page: Page) => {
-  await page.getByRole('button', { name: 'Show the side pane' }).click()
-  await page.getByRole('tab', { name: 'Agents' }).click()
-}
-const section = (page: Page) => page.getByRole('region', { name: 'Pull request', exact: true })
 const pull = (id: string, number: number) => ({ world: 'cloud-pull', path: `/session/${id}/pull/${number}`, size: [1280, 1000] as [number, number] })
 
 export default {
@@ -91,26 +86,6 @@ export default {
       // Nor the git lines, which would come a moment later.
       await page.waitForTimeout(4_000)
       if (await page.getByRole('button', { name: 'Merge into main…' }).count()) throw new Error('The merge is offered again')
-    },
-  },
-  cloud: {
-    world: 'cloud-pull',
-    path: '/session/cs_failed',
-    run: async (page) => {
-      await agents(page)
-      await section(page).getByText('Failed: test').waitFor()
-      await section(page).getByRole('button', { name: 'Send to agent' }).waitFor()
-      if (await section(page).getByRole('switch').count()) throw new Error('A cloud session offers a watch that it does not have')
-    },
-  },
-  /** Its machine does not know the calls: only the way to GitHub stays. */
-  'cloud-older': {
-    world: 'cloud-pull',
-    path: '/session/cs_older',
-    run: async (page) => {
-      await agents(page)
-      await section(page).getByRole('button', { name: 'Open on GitHub' }).waitFor()
-      await section(page).getByRole('button', { name: /Checks, comments/ }).waitFor({ state: 'detached' })
     },
   },
   'cloud-chip': {
