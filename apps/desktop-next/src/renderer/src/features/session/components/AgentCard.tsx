@@ -12,7 +12,7 @@ import { AgentStatus } from './AgentStatus'
 import { AgentSteps } from './AgentSteps'
 import { CallPicture } from './CallLogo'
 import { LiveCall } from './LiveCall'
-import { CardRow, UNDER } from './StepRow'
+import { CardRow, SURFACE, UNDER } from './StepRow'
 
 /** How a sub-agent stands, as the mark at the end of its row. */
 export const RUNS: Record<AgentNode['state'], Run> = { running: 'running', needs: 'waiting', failed: 'bad', completed: 'done', stopped: 'over' }
@@ -33,13 +33,13 @@ export function AgentCard({ row, session }: { row: ToolRow; session: string }) {
   const state = agentState(row)
   const facts = [node.role, node.model && modelName(node.model)].filter(Boolean).join(' · ')
   return (
-    <article aria-label={`Sub-agent: ${node.name}`}>
+    <article aria-label={`Sub-agent: ${node.name}`} className={cn('p-1', SURFACE)}>
       <CardRow picture={<CallPicture of="agent" />} open={open} onPress={() => setOpen(!open)} run={RUNS[state]} waits={state === 'needs'} facts={open && facts}>
         <span className={cn('min-w-0 truncate text-foreground', !open && 'max-w-[45%] shrink-0')}>{node.name}</span>
         {!open && <AgentLine row={row} className="flex-1" />}
         <AgentStatus node={{ ...node, state }} />
       </CardRow>
-      <Collapse open={open} room="at-once" className={cn(UNDER, 'pb-2')}>
+      <Collapse open={open} room="at-once" className={cn(UNDER, 'pt-1 pb-2')}>
         <AgentBody row={row} session={session} />
       </Collapse>
     </article>

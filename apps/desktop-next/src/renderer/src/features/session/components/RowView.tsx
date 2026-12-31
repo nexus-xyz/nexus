@@ -92,7 +92,7 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
         )
       if (isAgentCall(row))
         return (
-          <Suspense fallback={<div className="h-9" />}>
+          <Suspense fallback={<div className={cn('h-11', SURFACE)} />}>
             <AgentCard row={row} session={session} />
           </Suspense>
         )
