@@ -38,8 +38,10 @@ export function Told({ session }: { session: string }) {
   const confirm = useKept(({ view }) => view?.confirm)
   const login = useSessionLogin(session)
   const asking = useLive(session, (s) => s.prompts.some(forPerson))
+  // Its card has the one button, which wakes the machine too.
+  const signsIn = useLive(session, (s) => s.prompts.some(({ kind }) => kind === 'signIn'))
   // Show the step the person can take first. Reading needs no machine.
-  if (readOnly || personOnly || (confirm && login)) return null
+  if (readOnly || personOnly || signsIn || (confirm && login)) return null
   const line = unstarted || !machine ? undefined : lineOf(machine, now(), usual, asking)
   if (!line) return null
   return (

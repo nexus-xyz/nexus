@@ -254,7 +254,10 @@ export default {
     await signIn(page).waitFor({ state: 'detached' })
   }),
   // The machine sleeps by now. The turn still waits, so Stop is there, and the card goes at once.
-  startAsleep: startWaits({ world: 'sign-in-start-asleep' }, async (page) => void (await page.getByRole('button', { name: /^Stop/ }).last().waitFor())),
+  startAsleep: startWaits({ world: 'sign-in-start-asleep' }, async (page) => {
+    await page.getByRole('button', { name: /^Stop/ }).last().waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Wake', exact: true }).count(), 0)
+  }),
   startAsleepStops: startWaits({ world: 'sign-in-start-asleep' }, async (page) => {
     await page.getByRole('button', { name: /^Stop/ }).last().click()
     await signIn(page).waitFor({ state: 'detached' })
