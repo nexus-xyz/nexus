@@ -1,4 +1,4 @@
-import { type ClipboardEvent, type KeyboardEvent, memo, type ReactNode, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type KeyboardEvent, memo, type ReactNode, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { dropReplies, keepDraft, onDraft, readDraft, repliesOf, restoreStashed, stash, stashed, takeSent, useReplies } from '@/models/drafts'
 import { cursorWanted } from '@/models/box'
@@ -25,6 +25,24 @@ import type { SuggestionsProps } from './Suggestions'
 import { type Suggestion, useSuggestions } from './sources'
 import type { ProjectFiles } from './projectFiles'
 import { complete, needsWords, recall, type Recall, wordAt, type Word } from './words'
+import type { Pill, Pills } from './pills'
+import type * as PillsModule from './pills'
+import type { PillLayer as PillLayerType } from './PillLayer'
+
+/** The box's words and pills, and the message they stand for. */
+interface Marked {
+  body: string
+  shown: string
+  pills: Pill[]
+}
+
+/** Words that may name a session, file or folder. */
+const MAY_MENTION = /@|\]\(session:/
+/** What the box does with pills loads with the first mention: most messages have none. */
+let pillsModule: typeof PillsModule | undefined
+const loadPills = () => import('./pills').then((m) => (pillsModule = m))
+/** What the box shows of a message. */
+const boxWords = (body: string) => pillsModule?.pillsOf(body).shown ?? body
 
 /** A key pressed in the box does not draw it. */
 const Microphone = memo(Dictate)
@@ -80,6 +98,8 @@ const LONG_PASTE = 8_000
 const ONE_LINE = 44
 
 const Suggestions = part<SuggestionsProps>(() => import('./Suggestions').then((m) => m.Suggestions))
+/** Until it is here the box shows its own words, without pills. */
+const PillLayer = part<Parameters<typeof PillLayerType>[0]>(() => import('./PillLayer').then((m) => m.PillLayer))
 
 /** The box on screen of each draft: what follows a send goes out from it, also when the send began in an earlier view. */
 const boxes = new Map<string, (now?: boolean) => Promise<void>>()
@@ -154,6 +174,18 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
 
   // Referenced artifacts are chips; the box holds the person's own words.
   const split = splitRefs(text)
+  // Sessions, files and folders named in the words are pills. What the box typed keeps its pills; words that came from
+  // elsewhere (a draft, a queued message, the history) are read again.
+  const [marked, setMarked] = useState<Marked>(() => ({ body: '', shown: '', pills: [] }))
+  const [edit, setEdit] = useState(() => pillsModule)
+  const mentions = word?.kind === '@' || MAY_MENTION.test(split.body)
+  useEffect(() => {
+    if (mentions && !edit) void loadPills().then(setEdit, () => {})
+  }, [mentions, edit])
+  const view = useMemo<Marked>(() => (marked.body === split.body ? marked : { body: split.body, ...(edit?.pillsOf(split.body) ?? { shown: split.body, pills: [] }) }), [marked, split.body, edit])
+  const edits = useRef<Pills>({ shown: '', pills: [], gone: [] })
+  /** The box's pills now, with what its last edit took. */
+  const pillState = () => Object.assign(edits.current, { shown: view.shown, pills: view.pills })
   const unrefer = (gone: Ref) => {
     change(joinRefs({ ...split, refs: split.refs.filter((one) => one !== gone) }))
     // Its source file goes with it.
@@ -169,12 +201,25 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
     else if (field.current!.offsetHeight > ONE_LINE) setWrapped(true)
   }, [split.body])
 
-  const change = (next: string, caret?: number) => {
+  /** `typed`: the box's own words and caret, after a key. A word that a pill begins with is no word to complete. */
+  const change = (next: string, typed?: { shown: string; caret: number; pills: readonly Pill[] }) => {
     setText(next)
     keepDraft(draft, next)
-    const at = caret === undefined ? undefined : wordAt(next, caret)
-    setWord(at)
+    const at = typed && wordAt(typed.shown, typed.caret)
+    setWord(at && !typed.pills.some((pill) => pill.at === at.from) ? at : undefined)
     setActive(0)
+  }
+
+  /** The box now says `shown`, with `pills`: the message follows. */
+  const mark = (shown: string, pills: Pill[], caret?: number) => {
+    const body = edit && pills.length ? edit.rawOf(shown, pills) : shown
+    setMarked({ body, shown, pills })
+    change(joinRefs({ ...split, body }), caret === undefined ? undefined : { shown, caret, pills })
+  }
+
+  /** What the person typed, pasted, cut or undid in the box. */
+  const typed = (shown: string, caret: number) => {
+    mark(shown, edit ? edit.edited(pillState(), shown) : [], caret)
   }
 
   // Before the next key can come: a box that goes over to another draft still holds the text of the one before, and a
@@ -191,7 +236,7 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
   useEffect(() => {
     const input = field.current!
     // A session that started has another id now, and this is still its box: the cursor stays among the words.
-    if (input === document.activeElement && input.value === splitRefs(readDraft(draft)).body) return
+    if (input === document.activeElement && input.value === boxWords(splitRefs(readDraft(draft)).body)) return
     // A field the person is already in keeps the focus: a rename from the sidebar opens the session under it.
     // Unless this box was asked for, as a side chat that just opened asks.
     // The field of a view that just went into hiding is left too, though the browser takes the cursor out of it later.
@@ -274,9 +319,13 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
   /** `inside`: Tab on a folder goes on to what is in it. */
   function pick(item: Suggestion, inside = false) {
     if (!word) return
-    const done = complete(split.body, word, item.insert, !inside)
-    change(joinRefs({ ...split, body: done.text }), inside ? done.caret : undefined)
-    requestAnimationFrame(() => field.current?.setSelectionRange(done.caret, done.caret))
+    // A session, file or folder picked is a pill. A folder gone into is words still: its path is being typed.
+    const pill = inside ? undefined : edit?.pillFor(item.insert, word.from)
+    const done = complete(view.shown, word, pill?.shown ?? item.insert, !inside)
+    edits.current.gone = []
+    mark(done.text, edit ? edit.byPlace([...edit.kept(view.shown, done.text, view.pills), ...(pill ? [pill] : [])]) : [], inside ? done.caret : undefined)
+    // Letters typed since then stay where they went.
+    requestAnimationFrame(() => field.current?.value === done.text && field.current.setSelectionRange(done.caret, done.caret))
   }
 
   function press(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -338,7 +387,7 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
       return add(given)
     }
     const words = e.clipboardData.getData('text/plain')
-    if (words.length <= LONG_PASTE || nexus) return
+    if (words.length <= LONG_PASTE || nexus) return void edit?.pasteMentions(e.nativeEvent, field.current!, pillState())
     e.preventDefault()
     void addFiles(draft, [new File([words], 'pasted-text.txt', { type: 'text/plain' })])
   }
@@ -362,11 +411,18 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
         )}
         <Suspense>{files.length > 0 && <Chips draft={draft} files={files} cloud={cloud} />}</Suspense>
         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-1 px-1.5 pt-1">
+          <div className={cn('relative row-start-1 min-w-0', stacked ? 'col-span-full' : 'col-start-2 mb-1')}>
+          {/* While it is drawn, the box's own letters are clear and its pills show through. */}
+          {view.pills.length > 0 && (
+            <Suspense fallback={null}>
+              <PillLayer field={field} shown={view.shown} pills={view.pills} className={cn('py-2 text-box', PHONE_FIELD, stacked ? 'px-2.5' : 'px-1.5')} />
+            </Suspense>
+          )}
           <TextBox
             data-composer
             ref={field}
             rows={1}
-            value={split.body}
+            value={view.shown}
             placeholder={invite ?? (offered ? `${offered}  ·  Tab` : (phone && brief) || placeholder)}
             aria-label={placeholder}
             aria-description={quiet ? why : undefined}
@@ -375,14 +431,14 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
             aria-activedescendant={word && found.items.length ? `${listId}-${active}` : undefined}
             onChange={(e) => {
               recalled.current = { at: -1, own: '' }
-              const next = joinRefs({ ...split, body: e.target.value })
-              change(next, e.target.selectionStart)
+              typed(e.target.value, e.target.selectionStart)
             }}
             onBlur={() => setWord(undefined)}
             onKeyDown={press}
             onPaste={paste}
-            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable block field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'px-2.5' : 'px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground', '[[data-pills]~&]:text-transparent [[data-pills]~&]:caret-foreground [[data-pills]~&]:selection:text-foreground')}
           />
+          </div>
           <div className={cn('col-start-1 flex pb-2 pl-0.5 phone:-ml-1.5 phone:pb-1.5', stacked ? 'row-start-2' : 'row-start-1')}>
             {!nexus && (
               <>

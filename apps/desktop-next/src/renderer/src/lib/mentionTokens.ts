@@ -24,8 +24,7 @@ export function linkTitle(title: string): string {
 /** What the text of a message holds for a session: its link. */
 export const sessionMention = (id: string, title: string) => `[${linkTitle(title)}](session:${id})`
 
-/** The agents read a path with spaces only between quotes. */
-export const pathMention = (path: string) => (/\s/.test(path) ? `@"${path}"` : `@${path}`)
+export { pathMention } from './pathMention'
 
 // A session link; a quoted path; a bare path. A bare path ends in a letter, a digit, `_` or `/`, so that a full stop or a
 // comma after it stays text. "@" counts only at the start of a word, so an address such as ana@acme.com is no mention.

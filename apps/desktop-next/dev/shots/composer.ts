@@ -2,6 +2,11 @@ import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
 const composer = (page: Page) => page.locator('main textarea:not([inert] *)')
+/** The box says `words`, or the picture fails with what it says. */
+const holds = (page: Page, words: string) =>
+  page.waitForFunction((want) => document.querySelector<HTMLTextAreaElement>('main textarea:not([inert] *)')?.value === want, words).catch(async () => {
+    throw new Error(`The box says ${JSON.stringify(await composer(page).inputValue())}`)
+  })
 const ready = (page: Page) => page.getByText('All 48 tests pass.').waitFor()
 
 /** Two messages wait, and the person paused the first. */
@@ -129,7 +134,61 @@ export default {
       await composer(page).pressSequentially('Look at @log')
       await page.getByRole('option', { name: /login\.ts/ }).waitFor()
       await composer(page).press('Enter')
-      await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Look at @src/auth/login.ts ')
+      await holds(page, 'Look at @login.ts ')
+    },
+  },
+  /** "@" offers sessions first, then folders and files. */
+  mentionMenu: {
+    path: '/session/cs_login',
+    run: async (page) => {
+      await ready(page)
+      await composer(page).pressSequentially('Like @a')
+      await page.getByRole('option', { name: /^Add a dark theme/ }).waitFor()
+      await page.getByRole('option', { name: 'src/auth/', exact: true }).waitFor()
+      const groups = await page.getByRole('listbox').evaluate((list) => [...list.querySelectorAll('[role=option]')].map((one) => one.previousElementSibling?.textContent).filter(Boolean))
+      if (groups.join() !== 'Sessions,Folders,Files') throw new Error(`The groups come as ${groups.join(', ')}`)
+      if (await page.getByRole('option', { name: /^Fix the login redirect/ }).count()) throw new Error('It offers the session the message goes to')
+    },
+  },
+  /** A picked session and file are pills in the box. One Backspace takes a pill whole, and what is sent names the session. */
+  mentionPills: {
+    path: '/session/cs_login',
+    run: async (page) => {
+      await ready(page)
+      const box = composer(page)
+      await box.pressSequentially('Do it as in @dark')
+      await page.getByRole('option', { name: /^Add a dark theme/, selected: true }).waitFor()
+      await box.press('Enter')
+      await box.pressSequentially('and @log')
+      await page.getByRole('option', { name: /login\.ts/, selected: true }).waitFor()
+      await box.press('Enter')
+      await box.pressSequentially('and @dat')
+      await page.getByRole('option', { name: /^Pick a date library/, selected: true }).waitFor()
+      await box.press('Enter')
+      await holds(page, 'Do it as in @Add a dark theme and @login.ts and @Pick a date library ')
+      // The last pill goes whole with one Backspace after its space.
+      await box.press('Backspace')
+      await box.press('Backspace')
+      await holds(page, 'Do it as in @Add a dark theme and @login.ts and ')
+      await box.press('Control+z')
+      await holds(page, 'Do it as in @Add a dark theme and @login.ts and @Pick a date library')
+      // Undo brings the pill back with its words.
+      await page.locator('[data-box]:not([inert] *) [data-mention]').nth(2).waitFor()
+      // Pills stay on their words when the text wraps.
+      await box.press('End')
+      await box.pressSequentially(', then check that the redirect keeps its next parameter on every page, also behind a sign-in.')
+    },
+  },
+  mentionPillsSent: {
+    path: '/session/cs_login',
+    run: async (page) => {
+      await ready(page)
+      const box = composer(page)
+      await box.pressSequentially('Do it as in @dark')
+      await page.getByRole('option', { name: /^Add a dark theme/ }).waitFor()
+      await box.press('Enter')
+      await box.press('Enter')
+      await page.getByRole('log').getByRole('button', { name: /^Add a dark theme/ }).waitFor()
     },
   },
   // The file is a link in the message that was sent.
@@ -149,9 +208,9 @@ export default {
     run: async (page) => {
       await page.getByText('What should we build?').waitFor()
       await composer(page).pressSequentially('Look at @log')
-      await page.getByRole('option', { name: /login\.ts/ }).waitFor()
-      await composer(page).press('Enter')
-      await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Look at @src/auth/login.ts ')
+      // The session "Fix the login redirect" comes first.
+      await page.getByRole('option', { name: /login\.ts/ }).click()
+      await holds(page, 'Look at @login.ts ')
     },
   },
   history: {

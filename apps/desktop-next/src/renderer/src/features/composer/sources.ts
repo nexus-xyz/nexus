@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
-import { useDeferredValue, useEffect } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useDeferredValue, useEffect, useState } from 'react'
 import { call } from '@/services/platform'
 import { useIsSideChat, useLists, useLive, useServerOf, useHasMachine, readBack } from '@/models/sessions'
 import { foldersOf, type Word } from './words'
@@ -8,6 +8,10 @@ import { inSession } from '@/models/change'
 import { isOwn, OWN } from './commands'
 import { core } from '@/services/core'
 import { mentionable, type ProjectFiles } from './projectFiles'
+import type { Match } from './sessionMatch'
+import type * as SessionMatchModule from './sessionMatch'
+import { pathMention } from '@/lib/pathMention'
+import type { MentionTone } from '@/ui'
 
 export interface Suggestion {
   id: string
@@ -18,6 +22,20 @@ export interface Suggestion {
   group: string
   /** An account's service, for its logo. */
   service?: string
+  /** A session to name: what its row says besides its title. */
+  session?: SessionHint
+}
+
+export interface SessionHint {
+  tone: MentionTone
+  /** The typed words in its title. */
+  match?: Match
+  project?: string
+  /** The title of the session it is a subsession of. */
+  under?: string
+  where: string
+  /** Since it last moved, in a few letters. */
+  age: string
 }
 
 /** A line above the list: how the skills stand. */
@@ -31,12 +49,14 @@ const MINE = { connector: 'Accounts', project: 'Projects', person: 'People', not
 
 const NONE: ReturnType<typeof useLists.getState>['sessions'] = new Map()
 
-/** The agents read a name with spaces only between quotes. */
-const mention = (path: string) => (/\s/.test(path) ? `@"${path}"` : `@${path}`)
-
 /** Files found in a project before its session: more than are shown, as a cloud session drops some. */
 const PROJECT_MATCHES = 60
 const SHOWN = 20
+
+type SessionMatch = typeof SessionMatchModule
+/** Sessions to name load with the first "@": most messages name none. */
+let sessionMatch: SessionMatch | undefined
+const loadSessionMatch = () => import('./sessionMatch').then((m) => (sessionMatch = m))
 
 /** An engine from before `searchProjectFiles` finds no project's files. */
 const findsProjectFiles = () => core('local').hello()?.features?.includes('projectFiles') ?? false
@@ -62,6 +82,8 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
     queryKey: ['mention', session, query],
     enabled: word?.kind === '@' && !!session && !!server && !nexus && !chat,
     staleTime: 5_000,
+    // The list keeps what it found while the next letter's search runs: an Enter then picks, and never sends.
+    placeholderData: keepPreviousData,
     queryFn: () => inSession(session!, 'searchSessionFiles', { query, by: 'name', limit: SHOWN }),
   })
   const project = session || nexus ? undefined : before?.project
@@ -70,11 +92,17 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
     queryKey: ['mention', 'project', project, repositories, query],
     enabled: word?.kind === '@' && !!project && findsProjectFiles(),
     staleTime: 5_000,
+    placeholderData: keepPreviousData,
     queryFn: () => core('local').call('searchProjectFiles', { project: project!, query, by: 'name', limit: PROJECT_MATCHES, ...(repositories.length > 0 && { repositories: [...repositories] }) }),
   })
   const own = useQuery({ queryKey: ['nexus', 'context'], enabled: nexus && !!word, staleTime: 60_000, retry: false, queryFn: () => call('nexus.context') })
   // Only while a name is being picked: with every push of the list, the box would draw again.
   const sessions = useLists((s) => (word?.kind === '@' && !nexus ? s.sessions : NONE))
+  const picking = word?.kind === '@' && !nexus
+  const [matcher, setMatcher] = useState(sessionMatch)
+  useEffect(() => {
+    if (picking && !matcher) void loadSessionMatch().then(setMatcher, () => {})
+  }, [picking, matcher])
 
   if (!word) return { items: [], loading: false }
   if (nexus && !slash) {
@@ -107,13 +135,11 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
     return { items: all.filter(({ label }) => label.toLowerCase().includes(query)), loading: false, note }
   }
   const paths = project ? mentionable(inProject.data?.matches ?? [], before?.cloud ?? false).slice(0, SHOWN) : (files.data?.matches ?? []).map(({ path }) => path)
-  const matches: Suggestion[] = paths.map((path) => ({ id: `file:${path}`, insert: mention(path), label: path, group: 'Files' }))
+  const matches: Suggestion[] = paths.map((path) => ({ id: `file:${path}`, insert: pathMention(path), label: path, group: 'Files' }))
   const found = project ? inProject : files
-  const named: Suggestion[] = [...sessions.values()]
-    .flatMap(({ row }) => (row.id !== session && row.name && row.name.toLowerCase().includes(query) ? [{ id: `session:${row.id}`, insert: `@${row.name}`, label: row.name, hint: row.title, group: 'Sessions' }] : []))
-    .slice(0, 5)
-  const folders: Suggestion[] = foldersOf(matches.map(({ label }) => label), query).map((path) => ({ id: `folder:${path}`, insert: mention(path), label: path, group: 'Folders' }))
+  const named = matcher?.sessionSuggestions(sessions, query, session) ?? []
+  const folders: Suggestion[] = foldersOf(matches.map(({ label }) => label), query).map((path) => ({ id: `folder:${path}`, insert: pathMention(path), label: path, group: 'Folders' }))
   // A project that has no copy here has no files to name. Its sessions can still be named.
   const note = !session && !nexus && before && !before.project ? { text: 'Clone this project to this computer to mention its files.' } : undefined
-  return { items: [...folders, ...matches, ...named], loading: found.isLoading, error: found.isError ? "Couldn't load files." : undefined, note }
+  return { items: [...named, ...folders, ...matches], loading: found.isLoading, error: found.isError ? "Couldn't load files." : undefined, note }
 }
