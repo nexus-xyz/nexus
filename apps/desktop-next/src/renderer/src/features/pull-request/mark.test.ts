@@ -3,7 +3,8 @@ import { expect, it, vi } from 'vitest'
 // The sidebar row's mark of a session's pull requests.
 
 vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
-const { factOf, markOf } = await import('./mark')
+const { markOf } = await import('./mark')
+const { factOf } = await import('./fact')
 const { parsePull } = await import('./gh')
 
 const a = 'https://github.com/o/r/pull/7'

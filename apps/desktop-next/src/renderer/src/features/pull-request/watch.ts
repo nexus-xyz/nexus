@@ -3,12 +3,15 @@ import { useDesktop } from '@/models/desktop'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { isOpen, usePullFacts } from '@/models/pullFacts'
+import { notePulls } from '@/models/pullNote'
 import { setWatch, useWatches } from '@/models/pullWatch'
 import { sendMessage, sendOnce, useLists } from '@/models/sessions'
 import { offers } from '@/models/workbench/server'
 import { call } from '@/services/platform'
 import { factsOf } from './core'
-import { arrange, covers, follow, followed, looksAt, urlsOf } from './follow'
+import { factOf } from './fact'
+import { arrange, follow, looksAt } from './engine'
+import { covers, followed, urlsOf } from './follow'
 import { type Pull, sendsItself } from './gh'
 import { type News, newsSince, troubles } from './news'
 import { readPull } from './read'
@@ -172,7 +175,11 @@ function tick() {
 /** Every window follows, for what it shows. One tells the person, whichever holds the lock. */
 export function startWatch() {
   let mine = false
-  follow(() => void (mine && tick()), (news) => void (mine && answered(news)))
+  follow(
+    () => void (mine && tick()),
+    (news) => void (mine && answered(news)),
+    (state, at) => notePulls(state.session, Object.fromEntries(state.pullRequests.map((one) => [one.url, factOf(factsOf(one), at)]))),
+  )
   const run = () => {
     // The lists come a moment after the app opens: the first look is then, not half a minute later.
     const first = setInterval(() => {

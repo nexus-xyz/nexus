@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 // How reads of a pull request from different places come together: the newest wins.
 
 vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
-const { mergeFacts } = await import('./pullFacts')
+const { mergeFacts } = await import('./pullNote')
 
 const url = 'https://github.com/o/r/pull/7'
 const open = { number: 7, state: 'open', failed: true, conflicts: true, at: 100 }

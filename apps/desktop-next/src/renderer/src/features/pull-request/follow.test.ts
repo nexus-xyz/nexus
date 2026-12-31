@@ -22,7 +22,8 @@ vi.mock('@/services/core', () => ({
 vi.mock('@/services/platform', () => ({ platform: () => ({ has: { localEngine: true } }), call: async () => {} }))
 const outdated = vi.fn()
 vi.mock('@/services/query', () => ({ readAgain: outdated }))
-const { arrange, covers, follow } = await import('./follow')
+const { covers } = await import('./follow')
+const { arrange, follow } = await import('./engine')
 const { setWatch } = await import('@/models/pullWatch')
 
 const url = 'https://github.com/o/r/pull/7'

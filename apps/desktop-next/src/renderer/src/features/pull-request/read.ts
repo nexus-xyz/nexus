@@ -1,10 +1,10 @@
 import { CallError } from '@shared/nexus-kit/protocol/client'
 import { inSession } from '@/models/change'
-import { notePulls } from '@/models/pullFacts'
+import { notePulls } from '@/models/pullNote'
 import { runInTerminal } from '@/models/workbench/run'
 import { type Details, detailsCommand, offerOf, parseDetails, type Talk } from './details'
 import { parsePull, problem, type Pull, viewCommand } from './gh'
-import { factOf } from './mark'
+import { factOf } from './fact'
 import { sourceOf } from './source'
 
 /** The pull request as its host has it now. `url` names it to a cloud session's machine. */

@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { PullRequest } from '@shared/nexus-kit/protocol/types'
 import { isOlder, useIsOlder } from '@/models/older'
-import { notePulls, usePullFacts } from '@/models/pullFacts'
+import { usePullFacts } from '@/models/pullFacts'
 import { knownSession, useSessionRow } from '@/models/sessions'
 import { useGit } from '@/models/workbench/changes'
 import { offers } from '@/models/workbench/server'
@@ -39,7 +39,9 @@ export function usePulls(session: string): PullRequest[] {
   // The state is the newest read's (models/pullFacts.ts), so this agrees with the sidebar. Git's read is one of them.
   const facts = usePullFacts((s) => s[session])
   useEffect(() => {
-    if (git.length) notePulls(session, Object.fromEntries(git.map((one) => [one.url, { number: one.number, state: one.state, at: read.dataUpdatedAt, only: 'state' as const }])))
+    const at = read.dataUpdatedAt
+    // Loaded when a read comes, not with the page.
+    if (git.length) void import('@/models/pullNote').then((m) => m.notePulls(session, Object.fromEntries(git.map((one) => [one.url, { number: one.number, state: one.state, at, only: 'state' as const }]))))
   }, [session, git, read.dataUpdatedAt])
   const now = (one: PullRequest) => (facts?.[one.url] && facts[one.url]!.state !== one.state ? { ...one, state: facts[one.url]!.state } : one)
   if (!urls || (isCloud(session) && (git.length || !offers(session, 'pullRequests')))) return git.map(now)

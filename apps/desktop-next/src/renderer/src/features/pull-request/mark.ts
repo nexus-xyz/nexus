@@ -1,14 +1,7 @@
 import { isOpen, type PullFact, type PullFacts } from '@/models/pullFacts'
-import type { Pull } from './gh'
-import { troubles } from './news'
 
 // Where a session's pull requests stand, as one mark: the sidebar row's icon, its words, and the state of each.
-
-/** What a full read of the host says of one pull request. */
-export function factOf(pull: Pull, at: number): PullFact {
-  const kinds = new Set(troubles(pull).map(({ key }) => key.split(':')[0]))
-  return { number: pull.number, state: pull.state, failed: kinds.has('check'), changes: kinds.has('review'), conflicts: pull.unknown ? undefined : pull.conflicts, at }
-}
+// What a read says of each is ./fact.ts.
 
 const WORDS = [['failed', 'a check failed'], ['changes', 'changes requested'], ['conflicts', 'merge conflicts']] as const
 
