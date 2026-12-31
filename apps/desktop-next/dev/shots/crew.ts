@@ -130,8 +130,10 @@ export default {
     ...lead,
     run: async (page) => {
       await page.getByRole('button', { name: /agents? running/ }).click()
-      await page.getByRole('radio', { name: 'Map' }).click()
+      await page.getByRole('region', { name: 'Agents' }).getByRole('radio', { name: 'Map' }).click()
       const map = page.getByRole('group', { name: 'Map of the agents' })
+      // The map takes the place of the list only: the side chats stay.
+      await page.getByRole('region', { name: 'Side chats' }).waitFor()
       await map.getByRole('button', { name: /Your session/ }).focus()
       await page.keyboard.press('ArrowDown')
       await page.keyboard.press('End')
