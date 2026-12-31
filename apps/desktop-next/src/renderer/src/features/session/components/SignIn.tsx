@@ -7,8 +7,7 @@ import { Card, type CardProps, OnPage } from './Card'
 /** A start that waits for its person's own plan. The sign-in is the only answer, and only that person can give it. */
 export function SignIn(props: CardProps) {
   const signsIn = useSignsIn(props.session)
-  // Only the engine's newer protocol names it on the prompt. Before that it is the session's own.
-  const of = (props.prompt as typeof props.prompt & { agent?: string | null }).agent ?? props.agent
+  const of = props.prompt.agent ?? props.agent
   if (signsIn === undefined) return null
   if (!signsIn) return <Card title={waitsForOwner(of ?? undefined)} fullTitle agent={of} more={props.more} footer={null} beside>{null}</Card>
   return <Own {...props} of={of} />
