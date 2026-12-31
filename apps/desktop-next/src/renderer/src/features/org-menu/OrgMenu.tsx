@@ -3,7 +3,7 @@ import { ArrowUpRight, UserRound } from 'lucide-react'
 import { useSignedIn } from '@/models/account'
 import { type OrgChoice, orgName, pickOrg, useMarkedOrg, useOrgs } from '@/models/orgs'
 import { call } from '@/services/platform'
-import { Avatar, Icon, MenuCheckItem, MenuContent, MenuItem, Spinner } from '@/ui'
+import { Avatar, Icon, MenuCheckItem, MenuItem, Spinner } from '@/ui'
 import { uiUrlFor, webSite } from '@shared/webUrl'
 import { runningIn, useLiveRuns } from './liveRuns'
 import { publicPage } from './publicPage'
@@ -46,15 +46,16 @@ export function OrgChecks({ roles = false }: { roles?: boolean }) {
   ))
 }
 
-/** Every organization that the person can go to, with their role there. */
-export function OrgMenuContent() {
+/** Every organization that the person can go to, with their role there when `roles`, and the public page. */
+export function OrgRows({ roles = false }: { roles?: boolean }) {
   return (
-    <MenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height)! max-w-80 min-w-64">
-      <OrgChecks roles />
+    <>
+      <OrgChecks roles={roles} />
       <PublicPage />
-    </MenuContent>
+    </>
   )
 }
+
 
 /** The organization's page on the website, once it is there for everyone to see. */
 export function PublicPage() {

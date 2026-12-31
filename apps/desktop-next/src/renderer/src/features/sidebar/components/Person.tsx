@@ -7,7 +7,7 @@ import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
 import { loadPart } from '@/models/registry'
 import { Slot } from '@/models/registry/Slot'
-import { OrgChecks, PublicPage, publicPage } from '@/features/org-menu'
+import { OrgRows, publicPage } from '@/features/org-menu'
 import { ONE_ORG, useMarkedOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setTheme, useSettings } from '@/models/settings'
 import { call } from '@/services/platform'
@@ -59,8 +59,7 @@ function Menued() {
   const label = org && !org.personal ? `${name}, ${org.name}` : name
   // Read on the way to the menu, so that it opens with its content.
   const ready = () => {
-    void loadPart(OrgChecks)
-    void loadPart(PublicPage)
+    void loadPart(OrgRows)
     if (org && !org.personal) void client.prefetchQuery(publicPage)
   }
   return (
@@ -89,8 +88,7 @@ function Menued() {
             {isPending && <p className="flex h-8 items-center pr-2 pl-8.5 text-sm text-faint">Loading organizations…</p>}
             {error && <p className="max-w-64 px-2 py-1 text-xs text-destructive">Couldn't load your organizations: {error.message}</p>}
             <Suspense fallback={null}>
-              <OrgChecks />
-              <PublicPage />
+              <OrgRows />
             </Suspense>
             {switching ? (
               <MenuItem icon={Plus} onSelect={() => openWeb('/app/select-org')}>
