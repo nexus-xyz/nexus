@@ -85,9 +85,9 @@ export function Now() {
             )
           })}
           {!!known?.ranMs && (
-            <Row label="This month" hint={known.ranMs - listed >= 60_000 && 'With deleted machines'} lead={<span className="size-8 shrink-0" />} below>
+            <Row label="This month" hint={known.ranMs - listed >= 60_000 && 'With deleted machines'} lead={<span className="size-8 shrink-0" />} level>
               <Ran ms={known.ranMs} all />
-              <span className={BUTTONS} />
+              <span className="hidden min-w-40 @lg:block" />
             </Row>
           )}
         </div>
@@ -114,7 +114,7 @@ function Ran({ ms, all }: { ms: number; all?: boolean }) {
   const words = `${all ? 'Your machines ran' : 'Ran'} ${duration(ms)} this month`
   return (
     <Tooltip label={words}>
-      <span className={cn('mr-1 text-sm tabular-nums @max-lg:mr-auto', all ? 'text-foreground' : 'text-muted-foreground')}>
+      <span className={cn('text-sm leading-5 tabular-nums @lg:mr-1', all ? 'text-foreground' : 'text-muted-foreground @max-lg:mr-auto')}>
         <span aria-hidden>{duration(ms)}</span>
         <span className="sr-only">{words}</span>
       </span>
