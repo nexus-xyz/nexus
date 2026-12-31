@@ -232,7 +232,7 @@ fn schedules(s: &Setup, workbench: &Workbench, minutes: u32) {
 #[tokio::test]
 async fn a_wake_for_a_scheduled_run_gives_the_prompt_no_new_time() {
     let brief = Duration::from_secs(5);
-    for (minutes, fresh) in [(5, false), (600, true)] {
+    for (minutes, fresh) in [(10, false), (600, true)] {
         let machine = Machine::waits(SessionAgent::Codex).await;
         let (id, workbench) = (&machine.id, &machine.s.workbench);
         schedules(&machine.s, workbench, minutes);
