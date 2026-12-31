@@ -559,7 +559,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
             }
             if !still_granted(&workbench, &caller, &grant)
-                || grant.choice_identity != workbench.inner.host.session_choice_identity()
+                || !crate::sign_ins::caller_signed_in(&workbench, &caller, grant.choice_identity.as_deref())
             {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }

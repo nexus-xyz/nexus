@@ -548,13 +548,16 @@ fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
     }
     let (workbench, host) = (workbench.clone(), host.clone());
     nexus_task::spawn(async move {
+        // Every session seen so far: a run of an organization the person switched away from asks too.
+        let mut known = std::collections::BTreeSet::new();
         loop {
             let changed = host.events_changed.notified();
             let Ok(threads) = workbench.threads() else {
                 return;
             };
-            for thread in threads {
-                let events = workbench.events(&thread.id, 0).unwrap_or_default();
+            known.extend(threads.into_iter().map(|thread| thread.id));
+            for id in &known {
+                let events = workbench.events(id, 0).unwrap_or_default();
                 let resolved: std::collections::HashSet<&str> = events
                     .iter()
                     .filter_map(|stored| match &stored.event {
@@ -568,7 +571,7 @@ fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
                         && !resolved.contains(request_id.as_str())
                     {
                         let _ = workbench.approve(
-                            &thread.id,
+                            id,
                             request_id,
                             nexus_workbench::event::Decision::Allow,
                             None,
@@ -578,7 +581,8 @@ fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
                     }
                 }
             }
-            changed.await;
+            // The host hears nothing of a session not shown: look again soon in any case.
+            let _ = tokio::time::timeout(Duration::from_millis(100), changed).await;
         }
     });
 }

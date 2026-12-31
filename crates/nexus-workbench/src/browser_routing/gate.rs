@@ -397,10 +397,17 @@ async fn ask_purchase(workbench: &Workbench, session: &str, tool: &str, args: &V
         .map_err(|error| error.message)
 }
 
-/// Who the session's project keeps its sites for.
+/// Who the session's project keeps its sites for: its own organization and sign-in, also after the person switched to
+/// another organization ([`crate::sign_ins`]).
 fn project_key(workbench: &Workbench, record: &ThreadRecord) -> (String, String, String) {
-    let identity = workbench.inner.host.session_choice_identity().unwrap_or_default();
-    (workbench.config().scope, identity, record.summary.project_id.clone())
+    let scope = record.scope.scope();
+    let identity = crate::sign_ins::identity_for_scope(workbench, scope).unwrap_or_default();
+    let scope = if workbench.in_org(scope) {
+        workbench.config().scope
+    } else {
+        scope.to_owned()
+    };
+    (scope, identity, record.summary.project_id.clone())
 }
 
 fn site_allowed(workbench: &Workbench, session: &str, record: &ThreadRecord, site: &Site) -> bool {
