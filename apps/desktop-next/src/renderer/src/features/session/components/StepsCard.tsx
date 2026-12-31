@@ -62,7 +62,7 @@ function Header({ item: { label, marks, live, open, rows, failed, bad }, onPress
   const took = useMemo(() => (live ? undefined : tookOf(tookTogether(rows))), [live, rows])
   const stack = useMemo(() => (marks ? marks.split('\n') : ['thought']).map((id) => ({ id, mark: <span className="flex scale-[0.875]"><CallPicture of={id} /></span> })), [marks])
   return (
-    <button type="button" data-header="" aria-expanded={open} onClick={onPress} className="focus-ring group/step transition-state flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm text-muted-foreground hover:bg-hover">
+    <button type="button" data-header="" aria-expanded={open} onClick={onPress} className="focus-ring group/step transition-state flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm text-muted-foreground hover:bg-hover aria-expanded:rounded-b-none">
       <MarkStack marks={stack} />
       <Swap of={said} line soft className="flex-1">
         <span className="truncate">{said}</span>
