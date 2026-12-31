@@ -3,15 +3,20 @@
 This page lists everything the app sends over the network, and why.
 Read it if you want to know what leaves your computer before you install or build the app.
 
+The page describes the desktop app that Nexus releases today, built from `apps/desktop-next`.
+Sections marked "older app" apply only to the earlier desktop app, built from `apps/desktop`.
+That app gets no more releases. It keeps its settings in a folder named `nexus-desktop-gpui`.
+
 ## Summary
 
-- Usage data is off until you turn it on. The app asks once, at first start. "No" is the default.
-- Usage data never contains your prompts, your code, model output, file names or paths, or repository names.
-- Every usage field is listed below. If a field is not on this page, the app does not send it as usage data.
-- Crash reports have their own setting. See [Crash reports](#crash-reports).
+- The desktop app sends no usage data. It has no usage data setting.
+- Crash reports and other error reports each have a setting. Both start off. After a crash, the app asks you.
+  See [Error and crash reports](#error-and-crash-reports).
+- An error report never contains your prompts, your code, model output, file names or paths.
+  A crash report that you send after the app asks also holds the error's first line and your note.
 - The app also talks to servers to do its work: to sign you in, run models and check for updates.
   Those calls are listed under [Network traffic the app needs](#network-traffic-the-app-needs).
-- Builds from source send no usage data. Only official release builds can send it.
+- The older app can send usage data, but only after you turn it on. See [Usage data (older app)](#usage-data-older-app).
 
 ## Who is responsible
 
@@ -19,7 +24,102 @@ Nexus Laboratories, Inc. decides how usage data is used. It is the controller of
 The [Nexus privacy policy](https://nexus.inc/legal/privacy) explains your other rights, how to complain to a
 data protection authority, and how data is transferred to the United States.
 
-## Usage data
+## Error and crash reports
+
+### Turn them on or off
+
+While you are signed in, Settings › Privacy › Diagnostics has two switches:
+
+- "Send crash reports": about crashes. When it is off, the app asks you after a crash.
+  If you chose "Send crash and error reports" in the older app, the app keeps that choice until you change it here.
+- "Send other error reports": about errors that do not crash the app. When it is off, the app sends none and does not ask.
+
+Both switches start off, apart from a choice that carries over from the older app.
+Your organization can lock both switches on or off. The app then uses the locked value in place of your choice.
+A report goes only while you are signed in to Nexus Cloud. It goes with your account token.
+
+### What an error report holds
+
+The app sends each error report to `POST /v1/diagnostics/reports` on the Nexus Gateway.
+
+| Field | Type | Example |
+| --- | --- | --- |
+| `kind` | `crash` when the app or one of its windows stopped, else `error` | `error` |
+| `fatal` | true or false: whether the error ended the app or a window's page | `false` |
+| `name` | a name from a fixed list, such as `TypeError`, or `PageStopped`. Any other name goes as `Error` | `TypeError` |
+| `message` | one of the app's own fixed sentences, a system error code, an HTTP status, or empty. Never the error's own text | `Not a function` |
+| `stack` | at most 32 places in the app's own build files. No function names, and no places outside the build | `["at index-Ab12.js:1:2345"]` |
+| `occurredAt` | time (UTC) | `2026-11-24T14:03:11Z` |
+| `appVersion`, `appBuild`, `platform`, `osVersion` | the app's version, its build if the version names one, your operating system, and its version (major and minor only) | `0.16.0`, `null`, `macos`, `15.1` |
+
+For a window that stopped, `message` holds the reason that Electron gives and the exit code, for example `crashed 1`.
+Its `stack` is empty.
+Apart from a window that stopped, the app does not send an error that has no place in its own build files.
+It sends the same error at most once in 6 hours, and at most 10 different errors in an hour.
+
+### Crash reports
+
+When the app or one of its windows stops, the app keeps a note of the first crash in that run.
+It keeps no note when a window's process was killed or exited normally.
+Later, while you are signed in, the app does one of these:
+
+- "Send crash reports" on: the app sends the crash as an error report, as above, without asking.
+- "Send crash reports" off: the app asks you. You can add a note, choose "Send report", or choose "Don't send".
+  The app also asks when the crash has no place in its own build files.
+
+A crash report that you send from that question goes to `POST /v1/diagnostics/feedback`:
+
+| Field | Type | Example |
+| --- | --- | --- |
+| `category` | always `crash` | `crash` |
+| `message` | your note, if you write one, at most 4,000 characters | `It crashed when I closed a tab` |
+| `appVersion`, `appBuild`, `platform`, `osVersion` | as above | `0.16.0`, `null`, `macos`, `15.1` |
+| `screen` | always empty | `null` |
+| `crash.kind`, `crash.fatal` | always `crash` and `true` | `crash`, `true` |
+| `crash.name` | the error's name, at most 200 characters. `page stopped` for a window that stopped | `TypeError` |
+| `crash.message` | the first line of the error, at most 200 characters. Quoted text, web addresses, email addresses, paths and long tokens are replaced | `Cannot read properties of undefined (reading [quoted])` |
+| `crash.stack` | always empty | `[]` |
+| `crash.occurredAt` | time (UTC) | `2026-11-24T14:03:11Z` |
+| `crash.appVersion`, `crash.appBuild`, `crash.platform`, `crash.osVersion` | as above | `0.16.0`, `null`, `macos`, `15.1` |
+
+This report goes to our logging service.
+It also goes to our team's messaging tool with your name, email address and organization.
+That way we can contact you about it.
+Error reports go to the same logging service. We keep crash reports for 30 days.
+A crash report never holds prompts, model output, code or tokens. The note holds only what you type in it.
+
+### Crash reports (older app)
+
+When the older app crashes, it can send a crash report the next time it starts. A crash report is not usage data.
+It has its own setting: Settings › Privacy › "Send crash and error reports".
+
+- Setting off (the default): after a crash, the app asks you. You can add a note, send the report, or choose "Do not send".
+- Setting on: the app sends the report without asking.
+- An organization owner or admin can lock this setting on or off for members.
+  The app uses the locked value in place of your choice.
+- A report is sent only while you are signed in to Nexus Cloud. It goes with your account token.
+
+| Field | Type | Example |
+| --- | --- | --- |
+| `category` | always `crash` | `crash` |
+| `message` | your note, if you write one, at most 4,000 characters | `It crashed when I closed a tab` |
+| `appVersion`, `platform`, `osVersion` | the app's version, your operating system, and its version (major and minor only) | `0.42.0`, `macos`, `15.1` |
+| `crash.kind`, `crash.fatal` | always `crash` and `true` | `crash`, `true` |
+| `crash.name` | the error's name, at most 120 characters | `panic` |
+| `crash.message` | the first line of the error, at most 200 characters, with anything that looks like a secret removed | `index out of bounds` |
+| `crash.stack` | a list with at most one place in the app's code, at most 300 characters. Empty when the place is outside the app's code | `["at panic (src/workspace/mod.rs:12:5)"]` |
+| `crash.occurredAt` | time (UTC) | `2026-11-24T14:03:11Z` |
+| `crash.appVersion`, `crash.platform`, `crash.osVersion` | as above | `0.42.0`, `macos`, `15.1` |
+| `screen`, `appBuild`, `crash.appBuild` | always empty | `null` |
+
+The report goes to our logging service. It also goes to our team's messaging tool with your name, email address and
+organization, so we can contact you about it. We keep crash reports for 30 days.
+A crash report never holds prompts, model output, code or tokens. The note holds only what you type in it.
+
+## Usage data (older app)
+
+The desktop app sends no usage data. This section applies only to the older app.
+In the older app, builds from source send no usage data. Only official release builds can send it.
 
 ### Turn it on or off
 
@@ -128,34 +228,6 @@ An error count never contains an error message, a stack trace, a path, a URL or 
 - Turn usage data off at any time. Nothing more is sent from then on.
 - To ask us to delete the events of an install, email <privacy@nexus.inc> with the install ID.
 
-## Crash reports
-
-When the app crashes, it can send a crash report the next time it starts. A crash report is not usage data.
-It has its own setting: Settings › Privacy › "Send crash and error reports".
-
-- Setting off (the default): after a crash, the app asks you. You can add a note, send the report, or choose "Do not send".
-- Setting on: the app sends the report without asking.
-- An organization owner or admin can lock this setting on or off for members.
-  The app uses the locked value in place of your choice.
-- A report is sent only while you are signed in to Nexus Cloud. It goes with your account token.
-
-| Field | Type | Example |
-| --- | --- | --- |
-| `category` | always `crash` | `crash` |
-| `message` | your note, if you write one, at most 4,000 characters | `It crashed when I closed a tab` |
-| `appVersion`, `platform`, `osVersion` | the app's version, your operating system, and its version (major and minor only) | `0.42.0`, `macos`, `15.1` |
-| `crash.kind`, `crash.fatal` | always `crash` and `true` | `crash`, `true` |
-| `crash.name` | the error's name, at most 120 characters | `panic` |
-| `crash.message` | the first line of the error, at most 200 characters, with anything that looks like a secret removed | `index out of bounds` |
-| `crash.stack` | a list with at most one place in the app's code, at most 300 characters. Empty when the place is outside the app's code | `["at panic (src/workspace/mod.rs:12:5)"]` |
-| `crash.occurredAt` | time (UTC) | `2026-11-24T14:03:11Z` |
-| `crash.appVersion`, `crash.platform`, `crash.osVersion` | as above | `0.42.0`, `macos`, `15.1` |
-| `screen`, `appBuild`, `crash.appBuild` | always empty | `null` |
-
-The report goes to our logging service. It also goes to our team's messaging tool with your name, email address and
-organization, so we can contact you about it. We keep crash reports for 30 days.
-A crash report never holds prompts, model output, code or tokens. The note holds only what you type in it.
-
 ## Network traffic the app needs
 
 These calls are how the app works. They are not usage data, and the usage data setting does not turn them off.
@@ -167,7 +239,7 @@ These calls are how the app works. They are not usage data, and the usage data s
 | Sign-in | The Nexus Gateway | When you sign in | Your computer's name, so you can tell your devices apart | Only used if you sign in |
 | Nexus Cloud | The Nexus Gateway | When you use Cloud | What the feature needs: your chat messages, attachments, and coding-session prompts and code when a run is billed through Cloud | Use your own subscription, key or model instead |
 | Shared memory in a cloud session | Your cloud machine, through the Nexus Gateway's relay | When you start a cloud session while shared memory is on | A read-only copy of your shared notes and the repository's notes: at most 100 notes and 32 KiB of text. Never your personal notes. The machine keeps the copy until you archive the session, which deletes the machine | Turn off shared memory, or set the project's Memory to Off |
-| Cloud machine setup | Your cloud machine, through the Nexus Gateway's relay | Each time the app connects to one of your cloud machines | Your agent sign-in tokens, your GitHub token, your git name and email, and your own agent instructions and skills. See [Cloud machine setup](#cloud-machine-setup) | For your instructions and skills, turn off Settings › Cloud › "Your instructions and skills". The rest goes while you use cloud machines |
+| Cloud machine setup | Your cloud machine, through the Nexus Gateway's relay | When a cloud session or your bot's run starts on your Claude plan, and when its machine wakes. Only in the cases under [Cloud machine setup](#cloud-machine-setup). The older app: each time it connects to one of your cloud machines | Your Claude plan sign-in token, and the app's own setup for the agents. The older app also sends your GitHub token, your git name and email, and your own agent instructions and skills | Disconnect your Claude plan, or run the session on something else. In the older app, turn off Settings › Cloud › "Your instructions and skills" for those files |
 | Coding session start and end | The Nexus Gateway | When a coding session starts and ends, while you are signed in | The agent, how the run is billed, the model, and when it started and ended | Sign out |
 | Session sync and phone commands | The Nexus Gateway | While you are signed in. A device takes part only after you turn on Remote control on it | Your coding sessions. Nexus servers store your synced sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it. Your organization can turn on end-to-end encryption, and then Nexus servers can't read them at all: each computer encrypts its sessions, and only the devices it trusts get the keys. Also sent: session IDs, sizes, times, your computer's name and what it can do | Do not turn on Remote control on a device, or sign out on it to withdraw. Your organization's policy can turn sync off |
 | Presence | The Nexus Gateway | About every 30 seconds while a window is open and visible in a company organization | Whether you are chatting or idle | Turn off "Show when I'm online" in the Nexus web app's settings. You then appear offline, and we keep no time for you |
@@ -181,7 +253,31 @@ These calls are how the app works. They are not usage data, and the usage data s
 
 ### Cloud machine setup
 
-Each time the app connects to one of your cloud machines, it sends the machine what its coding agents need.
+The app gives your Claude plan sign-in to the cloud machine of each of your own sessions on that plan.
+When the Nexus server knows plan sign-ins, the app seals it to the machine's own key. Nexus servers carry it but cannot read it.
+
+The app sends a setup call (`host_provision`) in place of the sealed sign-in in two cases:
+
+- The Nexus server is older than plan sign-ins, and you started the session on this account, in this app.
+- The server starts a run of your own bot on your Claude plan for this app.
+
+The call goes when the session or run starts, and each time its machine wakes.
+Only that session's or run's machine gets it.
+The Nexus Gateway relays it over encrypted connections, but it is not end-to-end encrypted.
+
+| Field | What it holds |
+| --- | --- |
+| `agentEnv` | The Claude plan sign-in token saved in the app |
+| `github` | Always `null`. The app sends no GitHub token and no git name or email |
+| `mcp` | The app's own browser tool setup for the agents. It holds nothing of yours |
+| `instructions` | The app's own notes to the agents about the machine. It holds nothing of yours |
+| `gitCredential` | Always `true`: the machine keeps any GitHub token off its disk |
+
+The app does not send your own agent instructions or skills, or other plan accounts.
+
+### Cloud machine setup (older app)
+
+Each time the older app connects to one of your cloud machines, it sends the machine what its coding agents need.
 Only your own machine gets it. Another sign-in's tokens never go.
 The Nexus Gateway relays it over encrypted connections, but it is not end-to-end encrypted.
 
@@ -198,8 +294,9 @@ The Nexus Gateway relays it over encrypted connections, but it is not end-to-end
 
 Files that your `CLAUDE.md` or `AGENTS.md` import with `@path` go too, up to three levels deep.
 A file stays on this computer when it is not text, has a key or token in its text, or is over 256 KiB.
-Skills folders also leave out hidden files and files whose name says they hold a key.
-Do not import such a file from your instructions: some versions of the app copy it.
+A hidden file, a file in a hidden folder, and a file whose name says it holds a key also stay here.
+These rules apply to imported files and skills files alike.
+Do not import such a file from your instructions: earlier versions of the older app copied it.
 At most 2 MiB goes in all.
 A Claude plan sign-in that the app keeps for a cloud session goes in a separate call.
 The app seals it to the machine's own key, so the Gateway cannot read it.
