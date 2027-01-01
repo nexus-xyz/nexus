@@ -193,7 +193,8 @@ fn add_project_secrets(secrets: &Secrets, agent: &str, env: &mut HashMap<String,
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder). Provisioned machines use the GitHub CLI wrapper for a credential per call.
-/// Other machines use the session's GitHub token when the host holds one. The login shell's `PATH` is asked once.
+/// Other machines use the session's GitHub token when the host holds one. A cloud machine's `BROWSER` is the host's shim
+/// ([`crate::sign_in_browser`]). The login shell's `PATH` is asked once.
 pub(crate) fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -205,20 +206,34 @@ pub(crate) fn agent_env(shell: &Shell) -> HashMap<String, String> {
             .clone(),
         Shell::Plain(_) => process::agent_path(current.as_deref(), home.as_deref(), shell),
     };
-    if let Some(home) = &home
-        && crate::files::Paths::from_env(home)
-            .dir
-            .join(crate::git_push::GH_MARKER)
-            .is_file()
-    {
-        let shim = home.join(".local/bin");
-        let dirs = std::iter::once(shim).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(dirs).map_or(path, |paths| paths.to_string_lossy().into_owned());
-        env.insert("PATH".into(), path);
+    let marked = |name: &str| {
+        home.as_ref()
+            .is_some_and(|home| crate::files::Paths::from_env(home).dir.join(name).is_file())
+    };
+    let (gh, browser) = (
+        marked(crate::git_push::GH_MARKER),
+        marked(crate::sign_in_browser::MARKER),
+    );
+    let shims = home
+        .as_ref()
+        .map(|home| home.join(".local/bin"))
+        .filter(|_| gh || browser);
+    let path = match &shims {
+        Some(shims) => {
+            let dirs = std::iter::once(shims.clone()).chain(std::env::split_paths(&path));
+            std::env::join_paths(dirs).map_or(path, |paths| paths.to_string_lossy().into_owned())
+        }
+        None => path,
+    };
+    env.insert("PATH".into(), path);
+    if gh {
         crate::git_push::no_prompts(&mut env);
     } else {
-        env.insert("PATH".into(), path);
         crate::git_push::add_agent_token(&mut env);
+    }
+    if let Some(shims) = shims.filter(|_| browser) {
+        let shim = shims.join(crate::sign_in_browser::SHIM);
+        env.insert("BROWSER".into(), shim.to_string_lossy().into_owned());
     }
     env
 }

@@ -5992,7 +5992,8 @@
         "engineUpdate",
         "sessionsByPerson",
         "schedulesByPerson",
-        "sessionDirectory"
+        "sessionDirectory",
+        "signIn"
       ],
       "x-nexus-open": true
     },

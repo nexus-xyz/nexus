@@ -1690,7 +1690,7 @@ A cloud session does not see the person's computer. So an app sends a copy of th
 ## Requests to an app
 
 Some tools need a screen and a person. An app offers that work in its hello `features`:
-`browser`, `secret`, `window` and `consent`.
+`browser`, `secret`, `window`, `consent` and `signIn`.
 
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
   `available` is false while no connected app offers a required feature. A long list comes in pages.
@@ -1753,6 +1753,21 @@ The interface commands work on the theme that the window wears:
   Otherwise it changes nothing.
 - The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
   Its change is 64 KiB at most.
+
+A `signIn` request opens a page that a command on the engine's machine asks for, such as a CLI's sign-in:
+
+- The engine asks the person first when an agent's command asks. The app gets the request only after that.
+- The request is an open prompt of the session, as a `secret` request is. It needs no running agent:
+  a command that the person runs can send it.
+- Its one command is `open`, with `args` `{url, site, callback?}`. The app opens `url` in a new tab of `session`.
+  The tab is the person's: the agent's browser tools do not list, read or drive it.
+- `callback` is `{port, path}`: the loopback `redirect_uri` of the link, on the engine's machine.
+- With no `callback`, the app answers `{}` once the tab shows.
+- With a `callback`, the app waits for the tab's request to `http://localhost:{port}` at `path` or under it.
+  It does not load that request. It answers `{caught: {method, url, body?, contentType?}}`: the request as the tab
+  made it. The engine sends that request to the port on its machine.
+- The app answers with `error` when the person closes the tab first. A no to the prompt also closes it.
+- The prompt closes after 60 seconds with no `callback`, and after 10 minutes with one.
 
 ## Errors
 

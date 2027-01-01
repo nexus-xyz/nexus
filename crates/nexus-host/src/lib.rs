@@ -80,6 +80,7 @@ pub mod session_apps;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
+pub mod sign_in_browser;
 mod subsession_settings;
 #[cfg(test)]
 mod test_http;
@@ -316,6 +317,22 @@ fn keep_project_memory(relay: &app_relay::AppRelay, paths: &files::Paths) {
             .map_or(0, |now| now.as_secs());
         memory.refresh(now).await;
     });
+}
+
+/// On a cloud machine, the browser shim and the socket it asks on ([`sign_in_browser`]). Each failure is logged: a command
+/// then prints its link, as on a machine without a browser.
+#[cfg(unix)]
+fn start_sign_in_browser(
+    paths: &files::Paths,
+    home: &std::path::Path,
+    server: Arc<Server>,
+) -> Option<sign_in_browser::Opener> {
+    if let Err(error) = sign_in_browser::install(home, &paths.dir) {
+        eprintln!("nexus-host: the browser shim: {error}");
+    }
+    sign_in_browser::Opener::start(paths, server)
+        .inspect_err(|error| eprintln!("nexus-host: could not listen for pages to open: {error}"))
+        .ok()
 }
 
 fn configure_secret_files(
@@ -792,6 +809,11 @@ pub async fn serve_locked(
                 }
             }
         });
+    // A cloud machine's browser: a command's page opens in the person's app (`sign_in_browser`).
+    #[cfg(unix)]
+    let _sign_in_opener = (local.is_none() && cloud::CloudFile::load(&paths.cloud()).is_some())
+        .then(|| start_sign_in_browser(&paths, &home, server.clone()))
+        .flatten();
     ready(&listening);
 
     let own_account = own_source.map(|source| {

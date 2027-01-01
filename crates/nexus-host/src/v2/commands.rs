@@ -608,6 +608,10 @@ impl Client {
                 let args: AnswerSessionPromptArgs = args::<ops::AnswerSessionPrompt>(call.args)?;
                 self.held(&args.session).await?;
                 self.may_close(&args.session, &args.request_id)?;
+                // A page that a command opens waits for the host, not for an agent: a prompt's answer is a no.
+                if self.server.hub.v2.deny_apart(&args.request_id) {
+                    return ok::<ops::AnswerSessionPrompt>(&done);
+                }
                 boxed(|| api.answer_session_prompt(args)).await.map_err(refused)?;
                 ok::<ops::AnswerSessionPrompt>(&done)
             }

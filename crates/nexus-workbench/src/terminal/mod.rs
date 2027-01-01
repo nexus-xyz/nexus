@@ -477,6 +477,21 @@ impl Terminals {
             .collect()
     }
 
+    /// The command that leads the Linux session `leader` and runs now, in every scope: its session, and whether the
+    /// person wrote it ([`crate::browser_routing::sign_in`]). A command the person ran as an agent wrote it is the
+    /// agent's. Not under the sandbox, whose process is not the command's own.
+    pub(crate) fn led_by(&self, leader: u32) -> Option<crate::browser_routing::sign_in::Leads> {
+        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry.entries.iter().find_map(|entry| {
+            let state = entry.state();
+            let runs = matches!(state.info.status.as_str(), "starting" | "running");
+            (runs && !state.sandboxed && state.pid == Some(leader)).then(|| crate::browser_routing::sign_in::Leads {
+                thread: entry.thread.clone(),
+                person: state.info.owner == "user" && !state.info.agent_written,
+            })
+        })
+    }
+
     /// Every command that runs now, in every scope: [`Terminals::running`] across scopes.
     pub(crate) fn running_everywhere(&self) -> Vec<TerminalCommand> {
         let mut pairs: Vec<(String, String)> = {
