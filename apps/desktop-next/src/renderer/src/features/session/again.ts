@@ -2,6 +2,7 @@ import { addFiles, sendFile } from '@/features/composer'
 import { addToDraft } from '@/models/drafts'
 import { notify } from '@/models/notices'
 import { knownSession, type Picture, replaceMessage, type SentUp } from '@/models/sessions'
+import { decode } from '@/models/workbench/bytes'
 
 // Going back to a message never loses it: its words and its files are in hand before anything is cut.
 
@@ -17,7 +18,7 @@ export function picturesOf(images: readonly Picture[]): File[] | undefined {
   const files: File[] = []
   for (const [at, { type, data, name }] of images.entries()) {
     if (!data) return undefined
-    const bytes = Uint8Array.from(atob(data), (one) => one.charCodeAt(0))
+    const bytes = decode(data)
     files.push(new File([bytes], name || `picture-${at + 1}.${type.split('/')[1] ?? 'png'}`, { type }))
   }
   return files
