@@ -26,6 +26,18 @@ describe("the phone's timeline", () => {
     ]);
   });
 
+  it("reads a call's line and diff once while the session streams, and says the same each time", () => {
+    const first = foldTimeline(turn, true);
+    const next = foldTimeline([...turn, { kind: "text", text: "Half an answer" }], true);
+    const steps = (items: typeof first) => items.flatMap((item) => (item.kind === "work" ? item.steps : []));
+    const [was, now] = [steps(first)[1]!, steps(next)[1]!];
+    expect(now).toEqual(was);
+    expect(now.body?.kind === "diff" && was.body?.kind === "diff" && now.body.rows === was.body.rows).toBe(true);
+    // A failed edit shows its output, not a diff, though its input was read before.
+    const failed = foldTimeline([...turn.slice(0, 4), { kind: "toolResult", id: "c1", output: "no match", isError: true }], false);
+    expect(steps(failed)[1]).toMatchObject({ state: "failed", body: { kind: "output", text: "no match" } });
+  });
+
   it("uses the stored turn end for the final answer's rating", () => {
     const partial = [
       { kind: "turnStart", turnId: "run" },

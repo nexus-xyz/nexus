@@ -242,8 +242,29 @@ function thinkingStep(entry: { key: string; text: string }): Step {
   return { key: entry.key, kind: "thinking", verb: "Thought", detail: firstLine(entry.text, 120), code: false, state: "done", body: { kind: "text", text: clip(entry.text) } };
 }
 
+// A live session folds its whole page again on every update, and an answer streams many of them. A call's input is the
+// same object each time, so what is read from it alone (its line, its diff) is kept with it.
+const read = new WeakMap<object, { name: string; summary: Summary; diff?: DiffRow[] }>();
+function readOf(name: string, input: unknown) {
+  if (!input || typeof input !== "object") return { name, summary: summarize(name, input) };
+  const had = read.get(input);
+  if (had?.name === name) return had;
+  const fresh = { name, summary: summarize(name, input) };
+  read.set(input, fresh);
+  return fresh;
+}
+
+function diffOf(call: Call): DiffRow[] {
+  const kept = readOf(call.name, call.input);
+  if (kept.diff) return kept.diff;
+  const input = record(call.input);
+  const diff = call.name === "Edit" ? diffRows(text(input.old_string), text(input.new_string)) : diffRows("", text(input.content));
+  if (call.input && typeof call.input === "object") kept.diff = diff;
+  return diff;
+}
+
 function stepOf(call: Call, live: boolean): Step {
-  const summary = summarize(call.name, call.input);
+  const { summary } = readOf(call.name, call.input);
   const state: StepState =
     call.approval === "pending" && !call.result
       ? live
@@ -264,9 +285,7 @@ function stepOf(call: Call, live: boolean): Step {
 }
 
 function bodyOf(call: Call): Step["body"] {
-  const input = record(call.input);
-  if (call.name === "Edit" && !call.result?.isError) return { kind: "diff", rows: diffRows(text(input.old_string), text(input.new_string)) };
-  if (call.name === "Write" && !call.result?.isError) return { kind: "diff", rows: diffRows("", text(input.content)) };
+  if ((call.name === "Edit" || call.name === "Write") && !call.result?.isError) return { kind: "diff", rows: diffOf(call) };
   const result = call.result;
   if (result?.output.trim()) {
     return {
