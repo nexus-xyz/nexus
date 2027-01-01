@@ -21,9 +21,15 @@ pub struct IncognitoRun<'a> {
     pub own_login: bool,
 }
 
-/// Changes `run` so that `agent` keeps nothing. False: `agent` cannot on this route, and `run` is as it was.
-pub fn incognito(agent: Agent, run: IncognitoRun<'_>) -> bool {
-    local(agent).incognito(run)
+/// The end of the refusal of an agent that cannot run incognito, after its name.
+pub const CANNOT: &str = "can't run incognito. Use Claude Code, Codex or OpenCode.";
+
+/// Changes `run` so that `agent` keeps nothing. An error: `agent` cannot on this route, `run` is as it was, and the
+/// error says why, for the person.
+pub fn incognito(agent: Agent, run: IncognitoRun<'_>) -> Result<(), String> {
+    local(agent)
+        .incognito(run)
+        .map_err(|why| format!("{} {why}", agent.entry().identity.name))
 }
 
 /// The variables that send an agent's usage and telemetry somewhere: Gateway's usage sink and OpenTelemetry.

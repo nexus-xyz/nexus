@@ -276,11 +276,11 @@ impl LocalAgentT for Codex {
 
     /// No `history.jsonl` and no telemetry. Its app server keeps no rollout when the thread starts `ephemeral`, which
     /// the session's driver asks for. Codex 0.180 has no `disable_response_storage` any more.
-    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> bool {
+    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> Result<(), &'static str> {
         run.args
             .splice(0..0, ["-c".to_string(), "history.persistence=\"none\"".to_string()]);
         crate::incognito::without_telemetry(run.env);
-        true
+        Ok(())
     }
 
     fn newest_conversation(&self, home: &Path, cwd: &Path, since: SystemTime) -> Option<String> {

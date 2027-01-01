@@ -212,10 +212,10 @@ it('a layout from after this app comes only when it says that this app may read 
 })
 
 it('an incognito session never comes over', () => {
-  old(FIRST + 'create table incognito_sessions (thread_id text primary key);')
+  old(FIRST + 'create table incognito_sessions (thread_id text primary key, deleted integer not null default 0);')
   session('kept')
   session('private')
-  inside(from, (db) => db.prepare('insert into incognito_sessions values (?)').run('private'))
+  inside(from, (db) => db.prepare('insert into incognito_sessions (thread_id) values (?)').run('private'))
   bring()
   const here = (id: string) => inside(to, (db) => !!db.prepare('select 1 from threads where id = ?').get(idHere(id)))
   expect([here('kept'), here('private')]).toEqual([true, false])

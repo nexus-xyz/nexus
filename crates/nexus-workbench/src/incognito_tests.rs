@@ -97,12 +97,83 @@ async fn deleting_an_incognito_session_leaves_nothing_in_the_store_file() {
     assert!(!scratch(&id).exists());
 }
 
+/// Everything the search index holds in its own tables, deleted text included: FTS5 does not zero it.
+fn search_pages(file: &Path) -> (Vec<Vec<u8>>, i64) {
+    let db = rusqlite::Connection::open(file).expect("open");
+    let mut blocks = db
+        .prepare("select block from events_fts_data order by id")
+        .expect("data");
+    let blocks = blocks
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<rusqlite::Result<Vec<Vec<u8>>>>()
+        .expect("blocks");
+    let rows = db
+        .query_row("select count(*) from events_fts_content", [], |row| row.get(0))
+        .expect("content");
+    (blocks, rows)
+}
+
+#[tokio::test]
+async fn an_incognito_sessions_messages_never_reach_the_search_index() {
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let before = search_pages(&bench.file());
+    let id = incognito_session(&workbench, &project).await;
+    assert_eq!(
+        search_pages(&bench.file()),
+        before,
+        "nothing is indexed while it is open"
+    );
+
+    workbench.delete_thread(&id).await.expect("deleted");
+    assert_eq!(search_pages(&bench.file()), before);
+    // A normal session's messages are indexed.
+    workbench.create_thread(new_thread(&project)).await.expect("plain");
+    assert_ne!(search_pages(&bench.file()), before);
+}
+
+#[tokio::test]
+async fn a_reader_holding_the_log_keeps_the_mark_until_a_later_try_empties_it() {
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let id = incognito_session(&workbench, &project).await;
+    let reader = rusqlite::Connection::open(bench.file()).expect("reader");
+    reader.execute_batch("begin").expect("begin");
+    let _: i64 = reader
+        .query_row("select count(*) from threads", [], |row| row.get(0))
+        .expect("a read that holds the log");
+
+    workbench.delete_thread(&id).await.expect("deleted");
+    assert!(workbench.record(&id).is_err(), "its rows are gone");
+    assert_eq!(
+        workbench.store().incognito_sessions().expect("read"),
+        std::slice::from_ref(&id)
+    );
+    assert!(on_disk(&bench.file(), SECRET), "the log still holds the message");
+
+    reader.execute_batch("commit").expect("commit");
+    drop(reader);
+    workbench.shutdown().await;
+    drop(workbench);
+    let store = crate::Store::open(&bench.file()).expect("store");
+    let again = Workbench::new(store, bench.host.clone(), crate::Config::default()).expect("the next start");
+    assert!(again.store().incognito_sessions().expect("read").is_empty());
+    assert!(!on_disk(&bench.file(), SECRET));
+}
+
 #[tokio::test]
 async fn the_next_start_deletes_an_incognito_session_that_a_crash_left() {
     let bench = Bench::new();
     let (workbench, project) = bench.open();
     let id = incognito_session(&workbench, &project).await;
     let plain = workbench.create_thread(new_thread(&project)).await.expect("plain").id;
+    let attachments = bench.folder.path().join("attachments");
+    let attached = |id: &str| crate::attachments::session_dir(&attachments, id).expect("a folder");
+    for id in [&id, &plain] {
+        std::fs::create_dir_all(attached(id)).expect("folder");
+        std::fs::write(attached(id).join("notes.txt"), SECRET).expect("an attached file");
+    }
     // The process ends without deleting it.
     workbench.shutdown().await;
     drop(workbench);
@@ -112,9 +183,15 @@ async fn the_next_start_deletes_an_incognito_session_that_a_crash_left() {
     assert!(beside.record(&id).is_ok());
     drop(beside);
     let store = crate::Store::open(&bench.file()).expect("store");
-    let again = Workbench::new(store, bench.host.clone(), crate::Config::default()).expect("the next start");
+    let config = crate::Config {
+        attachments: Some(attachments.clone()),
+        ..crate::Config::default()
+    };
+    let again = Workbench::new(store, bench.host.clone(), config).expect("the next start");
     assert!(again.record(&id).is_err(), "the incognito session is gone");
+    assert!(!attached(&id).exists(), "its attached files too");
     assert!(again.record(&plain).is_ok(), "a normal session stays");
+    assert!(attached(&plain).exists(), "with its attached files");
     assert!(again.store().incognito_sessions().expect("read").is_empty());
 }
 

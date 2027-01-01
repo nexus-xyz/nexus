@@ -2957,7 +2957,7 @@ impl Workbench {
     }
 
     fn recover(&self) -> Result<()> {
-        let lost = incognito::recover(&self.store())?;
+        let lost = incognito::recover(&self.store(), self.attachments_root().as_deref())?;
         *self.inner.lost.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = lost;
         // A setup script that was running when Nexus closed never ends: say so, or the log shows it running for good.
         // Bound first: the store's lock must be let go before `append` takes it again.

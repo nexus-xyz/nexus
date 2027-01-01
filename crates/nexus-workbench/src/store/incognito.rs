@@ -10,7 +10,12 @@ use crate::Result;
 pub(super) const STEP: Step = Step {
     min_writer: 1,
     only_adds: true,
-    run: |db| db.execute_batch("create table incognito_sessions (thread_id text primary key);"),
+    // `deleted`: its rows are gone, but the write-ahead log may still hold them.
+    run: |db| {
+        db.execute_batch(
+            "create table incognito_sessions (thread_id text primary key, deleted integer not null default 0);",
+        )
+    },
 };
 
 fn exists(db: &Connection) -> Result<bool> {
@@ -53,21 +58,42 @@ impl Store {
         Ok(ids)
     }
 
+    /// Whether session `id` is incognito. Its messages then stay out of search: FTS5 keeps deleted text in its pages.
+    pub(super) fn holds_incognito(&self, id: &str) -> bool {
+        self.db
+            .prepare_cached("select exists (select 1 from incognito_sessions where thread_id = ?1)")
+            .and_then(|mut query| query.query_row([id], |row| row.get(0)))
+            // No table: no session here can be incognito ([`Store::mark_incognito`]).
+            .unwrap_or(false)
+    }
+
     /// Deletes incognito session `id` with all its rows, and overwrites what they held in the file: `secure_delete`
-    /// zeroes the freed pages, and a checkpoint takes them out of the write-ahead log when no reader holds it.
+    /// zeroes the freed pages, and a checkpoint takes them out of the write-ahead log. A reader can hold the log, and
+    /// then the session's mark stays, so the next delete or start tries again ([`crate::incognito::recover`]).
     pub(crate) fn delete_incognito(&self, id: &str) -> Result<()> {
         self.db.pragma_update(None, "secure_delete", true).map_err(sql)?;
         let deleted = self.delete_thread(id).and_then(|()| {
             self.db
-                .execute("delete from incognito_sessions where thread_id = ?1", [id])
+                .execute("update incognito_sessions set deleted = 1 where thread_id = ?1", [id])
                 .map(drop)
                 .map_err(sql)
         });
         let _ = self.db.pragma_update(None, "secure_delete", false);
         deleted?;
-        if let Err(error) = self.db.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(())) {
-            eprintln!("nexus-workbench: an incognito session's pages wait for the next checkpoint: {error}");
+        let busy: i64 = self
+            .db
+            .query_row("pragma wal_checkpoint(truncate)", [], |row| row.get(0))
+            .map_err(sql)?;
+        if busy != 0 {
+            eprintln!(
+                "nexus-workbench: {id}: a reader holds the log, so the incognito session's pages wait for the next try"
+            );
+            return Ok(());
         }
+        // The log is empty: every session deleted before it is gone from the file too.
+        self.db
+            .execute("delete from incognito_sessions where deleted = 1", [])
+            .map_err(sql)?;
         Ok(())
     }
 }

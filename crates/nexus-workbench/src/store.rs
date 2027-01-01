@@ -2449,7 +2449,8 @@ impl Store {
             .map_err(sql)?
             .query_row(params![thread_id, at, body], |row| row.get(0))
             .map_err(sql)?;
-        if let Some(text) = searchable(event) {
+        // An incognito session's messages are not indexed: FTS5 keeps deleted text in its own pages.
+        if let Some(text) = searchable(event).filter(|_| !self.holds_incognito(thread_id)) {
             // The event is stored either way: a message missing from search is not worth failing the session over.
             let indexed = self
                 .db

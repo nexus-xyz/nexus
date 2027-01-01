@@ -357,7 +357,7 @@ impl LocalAgentT for Claude {
 
     /// No transcript (`--no-session-persistence`, so the run cannot be resumed), no prompt history, no telemetry,
     /// error reports or usage export. Checked against Claude Code 2.1.358.
-    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> bool {
+    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> Result<(), &'static str> {
         crate::incognito::with_flag(run.args, "--no-session-persistence");
         crate::incognito::without_telemetry(run.env);
         for name in [
@@ -368,7 +368,7 @@ impl LocalAgentT for Claude {
         ] {
             run.env.insert(name.into(), "1".into());
         }
-        true
+        Ok(())
     }
 
     /// Its newest transcript in this folder written since `since`, for `--continue` and a `--resume` picked in its own

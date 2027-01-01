@@ -37,8 +37,8 @@ fn local_model() -> Credential {
     }
 }
 
-/// The run as the launch makes it for `credential`, then made incognito. None: the agent said no.
-fn run(agent: Agent, credential: Credential, args: &[&str]) -> Option<(Vec<String>, HashMap<String, String>)> {
+/// The run as the launch makes it for `credential`, then made incognito. An error: the agent said no, and why.
+fn run(agent: Agent, credential: Credential, args: &[&str]) -> Result<(Vec<String>, HashMap<String, String>), String> {
     let own = matches!(credential, Credential::AgentLogin { .. });
     let options = LaunchOptions {
         route: if matches!(credential, Credential::Gateway { .. }) {
@@ -64,7 +64,7 @@ fn run(agent: Agent, credential: Credential, args: &[&str]) -> Option<(Vec<Strin
         scratch: &scratch,
         own_login: own,
     };
-    incognito(agent, run).then_some((args, env))
+    incognito(agent, run).map(|()| (args, env))
 }
 
 fn exports_nothing(env: &HashMap<String, String>) {
@@ -135,12 +135,15 @@ fn opencode_keeps_its_sessions_in_the_scratch_folder_with_a_model_nexus_gives() 
 
 #[test]
 fn opencode_on_its_own_login_cannot_keep_nothing() {
-    assert!(run(Agent::Opencode, own_login(), &["acp"]).is_none());
+    let refused = run(Agent::Opencode, own_login(), &["acp"]).expect_err("OpenCode says no");
+    assert!(refused.starts_with("OpenCode keeps its sessions"), "{refused}");
 }
 
 #[test]
-fn an_agent_without_incognito_says_no() {
-    assert!(run(Agent::Grok, own_login(), &[]).is_none());
+fn an_agent_without_incognito_says_no_with_its_name() {
+    let refused = run(Agent::Grok, own_login(), &[]).expect_err("it says no");
+    let name = Agent::Grok.entry().identity.name;
+    assert_eq!(refused, format!("{name} {CANNOT}"));
 }
 
 #[test]

@@ -165,10 +165,11 @@ pub trait LocalAgentT: Sync {
     }
 
     /// Changes one run so that it keeps no history, transcript or telemetry of its own
-    /// ([`crate::incognito::incognito`]). False, the default: it cannot, and the run is as it was.
-    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> bool {
+    /// ([`crate::incognito::incognito`]). An error, the default: it cannot, the run is as it was, and the error ends a
+    /// sentence that starts with the agent's name.
+    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> Result<(), &'static str> {
         let _ = run;
-        false
+        Err(crate::incognito::CANNOT)
     }
 }
 

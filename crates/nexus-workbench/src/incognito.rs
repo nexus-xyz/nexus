@@ -6,7 +6,7 @@
 //! that a crash left. Its rows are in the session store while it is open: the engine has one store for all sessions.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use crate::event::SessionAgent;
@@ -56,30 +56,22 @@ pub(crate) fn admits(agent: SessionAgent, own_login: bool) -> Result<()> {
     let mut args = Vec::new();
     let mut env = HashMap::new();
     let scratch = scratch("check");
-    let takes = agent.coding().is_some_and(|coding| {
-        nexus_local_agents::incognito::incognito(
-            coding,
-            nexus_local_agents::incognito::IncognitoRun {
-                args: &mut args,
-                env: &mut env,
-                scratch: &scratch,
-                own_login,
-            },
-        )
-    });
-    if takes { Ok(()) } else { Err(refusal(agent)) }
+    let run = nexus_local_agents::incognito::IncognitoRun {
+        args: &mut args,
+        env: &mut env,
+        scratch: &scratch,
+        own_login,
+    };
+    incognito(agent, run)
 }
 
-fn refusal(agent: SessionAgent) -> String {
-    match agent.coding() {
-        Some(nexus_agents::Agent::Opencode) => {
-            "OpenCode keeps its sessions with your own sign-in. Use a local model for an incognito session.".into()
-        }
-        _ => format!(
-            "{} can't run incognito. Use Claude Code, Codex or OpenCode.",
-            crate::driver::label(agent)
-        ),
-    }
+/// [`nexus_local_agents::incognito::incognito`] for a session's agent. Nexus's own agent is no coding agent: it can't.
+fn incognito(agent: SessionAgent, run: nexus_local_agents::incognito::IncognitoRun<'_>) -> Result<()> {
+    let Some(coding) = agent.coding() else {
+        let label = crate::driver::label(agent);
+        return Err(format!("{label} {}", nexus_local_agents::incognito::CANNOT));
+    };
+    nexus_local_agents::incognito::incognito(coding, run)
 }
 
 /// Refuses a copy of session `id` (a fork, side chat or handoff) when it is incognito.
@@ -145,18 +137,13 @@ fn agent_launch(id: &str, agent: SessionAgent, own_login: bool, launch: &mut Lau
     );
     let scratch = scratch(id);
     std::fs::create_dir_all(&scratch).map_err(|error| format!("Could not start the incognito session: {error}"))?;
-    let coding = agent.coding().ok_or_else(|| refusal(agent))?;
     let run = nexus_local_agents::incognito::IncognitoRun {
         args: &mut launch.spawn.args,
         env,
         scratch: &scratch,
         own_login,
     };
-    if nexus_local_agents::incognito::incognito(coding, run) {
-        Ok(())
-    } else {
-        Err(refusal(agent))
-    }
+    incognito(agent, run)
 }
 
 /// A new session marked incognito before it exists. Dropped before [`Begun::keep`], it deletes whatever the failed
@@ -198,10 +185,19 @@ impl Drop for Begun {
     }
 }
 
-/// Deletes the incognito sessions that a crash or a quit left in `store`, then answers its open sessions. Runs once,
-/// as the workbench opens to own the store: a workbench beside the owner must not, since the owner may run them.
-pub(crate) fn recover(store: &crate::store::Store) -> Result<Vec<(String, i64)>> {
+/// Deletes the incognito sessions that a crash or a quit left in `store`, with their files attached under
+/// `attachments`, then answers its open sessions. Runs once, as the workbench opens to own the store: a workbench
+/// beside the owner must not, since the owner may run them. A session whose files stay stays too, still incognito, so
+/// the next start or the person's Delete tries again.
+pub(crate) fn recover(store: &crate::store::Store, attachments: Option<&Path>) -> Result<Vec<(String, i64)>> {
     for id in store.incognito_sessions()? {
+        if let Some(root) = attachments
+            && let Err(error) = crate::attachments::remove(root, &id)
+        {
+            eprintln!("nexus-workbench: {id}: the incognito session stays until its attached files go: {error}");
+            sessions().insert(id);
+            continue;
+        }
         store.delete_incognito(&id)?;
         forget(&id);
     }
