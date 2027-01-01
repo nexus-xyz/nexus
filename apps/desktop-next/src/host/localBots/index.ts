@@ -18,7 +18,7 @@ async function nexusModel(auth: Pick<Auth, 'gateway'>) {
   return { model: str(body.model), models: list(body, 'models').map((one) => ({ id: str(one.id), maker: str(one.maker) })) }
 }
 
-export function localTurns(auth: Pick<Auth, 'account' | 'gateway'>, local: Pick<LocalService, 'view' | 'ask'>): LocalTurns {
+export function localTurns(auth: Pick<Auth, 'account' | 'gateway'>, local: Pick<LocalService, 'view' | 'ask' | 'agents'>): LocalTurns {
   return new LocalTurns({
     rest: () => (auth.account && auth.gateway.token ? auth.gateway : undefined),
     scope: () => {
@@ -28,5 +28,7 @@ export function localTurns(auth: Pick<Auth, 'account' | 'gateway'>, local: Pick<
     engine: engineFor({ ready: () => local.view.state === 'ready', ask: (name, args) => local.ask(name, args) }, () => nexusModel(auth)),
     store: fileStore(),
     computer: computerId,
+    // Only the bots whose agent is installed here: a turn for another would fail.
+    agents: async () => (await local.agents())?.filter(({ install }) => install.state === 'installed').map(({ agent }) => agent),
   })
 }

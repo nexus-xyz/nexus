@@ -71,7 +71,8 @@ export function Overview({ bot }: { bot: Bot }) {
               <div className="-ml-2 flex flex-wrap items-center gap-1">
                 <BotModel bot={bot} onPick={(change) => void changeBot(bot, change, pays?.budget)} />
                 <BotPays bot={bot} title="Billing" onPick={(payer) => void changeBot(bot, { pays: payer }, pays?.budget)} />
-                {!bot.nexus && <RunsOnPicker owner={bot.owner} value={local ? 'local' : 'cloud'} onChange={(runsOn) => void changeBot(bot, { runsOn }, pays?.budget)} />}
+                {/* A bot on its owner's runner moves to this computer through the cloud: the server refuses it straight. */}
+                {!bot.nexus && bot.runsOn !== 'byoc' && <RunsOnPicker owner={bot.owner} value={local ? 'local' : 'cloud'} onChange={(runsOn) => void changeBot(bot, { runsOn }, pays?.budget)} />}
               </div>
             ) : (
               <div className="text-sm text-secondary">

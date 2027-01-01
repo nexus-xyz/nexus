@@ -28,6 +28,7 @@ beforeEach(() => {
   features = { localBotConversation: true }
   engine = { ready: true, started: [], stopped: [], ends: [undefined], refuses: false, head: 9 }
   signedIn = true
+  agents = undefined
   for (const key of Object.keys(store.all)) delete store.all[key]
 })
 
@@ -49,8 +50,10 @@ const rest = {
   },
 }
 
+let agents: (() => Promise<readonly string[] | undefined>) | undefined
 const turns = () =>
   new LocalTurns({
+    ...(agents && { agents }),
     rest: () => (signedIn ? (rest as never) : undefined),
     scope: () => (signedIn ? SCOPE : undefined),
     computer: () => 'computer_1',
@@ -155,12 +158,12 @@ it("claimed → running: a later turn of the same generation goes to the bot's o
   engine.ends = ['done']
   const first = turns()
   await until(first, 'idle')
-  answers[CLAIM] = [claimed({ run: 'btr_2', token: 'tok_2', inputId: 'in_2', opening: false }), null]
+  answers[CLAIM] = [claimed({ run: { id: 'btr_2' }, token: 'tok_2', inputId: 'in_2', opening: false }), null]
   const second = turns()
   await until(second, 'running')
   expect(engine.started.at(-1)).toMatchObject({ session: 'ses_1', key: 'btr_2' })
   await until(second, 'idle')
-  answers[CLAIM] = [claimed({ run: 'btr_3', token: 'tok_3', inputId: 'in_3', opening: false, generation: 4 }), null]
+  answers[CLAIM] = [claimed({ run: { id: 'btr_3' }, token: 'tok_3', inputId: 'in_3', opening: false, generation: 4 }), null]
   await until(turns(), 'running')
   expect(engine.started.at(-1)).toMatchObject({ session: undefined, key: 'btr_3' })
 })
@@ -171,7 +174,7 @@ it('claimed → ending: an engine that refuses the message fails the turn', asyn
   const runner = turns()
   await until(runner, 'ending')
   await until(runner, 'idle')
-  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'failed', reason: 'start_failed' }])
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'error', reason: 'start_failed' }])
 })
 
 it('running → running: a renew keeps the lease, well inside it', async () => {
@@ -188,18 +191,18 @@ it('running → ending → idle: the agent finished, and the server hears where 
   engine.ends = ['done']
   await until(runner, 'ending')
   await until(runner, 'idle')
-  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'done' }])
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'completed' }])
   expect(held()).toBeUndefined()
   expect(runner.turnsOf('bot_1')).toEqual({ session: 'ses_1', generation: 3, turns: { btr_1: { start: 1, end: 9 } } })
 })
 
-it('running → ending: a renew that says stop stops the agent, and the turn ends cut', async () => {
+it('running → ending: a renew that says stop stops the agent, and the turn ends interrupted', async () => {
   const runner = await running()
   answers['/v1/bots/local/turns/btr_1/renew'] = [{ runId: 'btr_1', leaseUntilMs: clock + 60_000, stop: true }]
   await until(runner, 'ending')
   expect(engine.stopped).toEqual(['ses_1'])
   await until(runner, 'idle')
-  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'stopped', reason: 'stopped', cut: true }])
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'interrupted' }])
 })
 
 it('any held → idle: lease_lost stops the agent and drops the turn, with no marker', async () => {
@@ -278,7 +281,7 @@ it('(quit) → held: after a quit mid-turn the next start renews the same turn a
   expect(posts.at(-1)!.path).toBe('/v1/bots/local/turns/btr_1/renew')
   engine.ends = ['failed']
   await until(next, 'idle')
-  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'failed' }])
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'error' }])
   // Nothing was sent to the agent a second time.
   expect(engine.started).toHaveLength(1)
 })
@@ -304,7 +307,7 @@ it('(quit) → held: a quit between turnStart and the engine ends the turn faile
   const next = turns()
   await until(next, 'idle')
   expect(engine.started).toEqual([])
-  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'failed', reason: 'app_closed' }])
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'error', reason: 'app_closed' }])
 })
 
 it('running: an engine that stays away keeps the lease for a while, then fails the turn', async () => {
@@ -315,11 +318,55 @@ it('running: an engine that stays away keeps the lease for a while, then fails t
   expect(posts.at(-1)!.path).toBe('/v1/bots/local/turns/btr_1/renew')
   clock += ENGINE_GONE_MS + 1
   await until(runner, 'idle')
-  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'failed', reason: 'engine_unavailable' }])
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'error', reason: 'engine_unavailable' }])
 })
 
-it('reads a claim in either shape, and none without its lease', () => {
-  expect(heldOf(claimed({ run: 'btr_9', bot: 'bot_9' }))).toMatchObject({ run: 'btr_9', bot: { id: 'bot_9' } })
+it('reads a claim whose run and bot are whole, and none without its lease', () => {
+  expect(heldOf(claimed({ run: { id: 'btr_9', botId: 'bot_9' }, bot: { id: 'bot_9', model: 'm' } }))).toMatchObject({ run: 'btr_9', bot: { id: 'bot_9', model: 'm' } })
+  expect(heldOf(claimed({ run: 'btr_9' }))).toBeUndefined()
+  expect(heldOf(claimed({ resumed: true }))).toMatchObject({ resumed: true })
   expect(heldOf({ ...claimed(), token: '' })).toBeUndefined()
   expect(heldOf(null)).toBeUndefined()
+})
+
+it('idle → claimed: the claim names the agents installed here, read once until a poke', async () => {
+  let reads = 0
+  agents = async () => (reads++, ['claude', 'codex'])
+  answers[CLAIM] = [null]
+  const runner = turns()
+  await runner.step()
+  await runner.step()
+  expect(posts.map(({ body }) => body)).toEqual([
+    { computerId: 'computer_1', agents: ['claude', 'codex'] },
+    { computerId: 'computer_1', agents: ['claude', 'codex'] },
+  ])
+  expect(reads).toBe(1)
+  // Agents that cannot be read: the claim names none, so any bot's turn comes.
+  agents = async () => undefined
+  await turns().step()
+  expect(posts.at(-1)!.body).toEqual({ computerId: 'computer_1' })
+})
+
+it('idle → claimed: a turn claimed again (resumed) that the engine here never took runs as new, under the same marker key', async () => {
+  answers[CLAIM] = [claimed({ resumed: true }), null]
+  const runner = turns()
+  await until(runner, 'running')
+  await runner.step()
+  expect(marks()).toEqual(['turnStart', 'user'])
+  expect(engine.started).toHaveLength(1)
+})
+
+it('idle → ending: a turn claimed again (resumed) that the engine here took before ends interrupted, not_resumed, without running again', async () => {
+  await running()
+  // The app lost the turn, such as a store written back, while the server still had it.
+  store.write(SCOPE, { ...store.read(SCOPE), held: undefined })
+  const started = engine.started.length
+  answers[CLAIM] = [claimed({ resumed: true }), null]
+  const next = turns()
+  await next.step()
+  expect(next.state.kind).toBe('ending')
+  expect(engine.stopped).toEqual(['ses_1'])
+  await until(next, 'idle')
+  expect(posts.at(-1)!.body.events).toEqual([{ kind: 'turnEnd', inputId: 'in_1', status: 'interrupted', reason: 'not_resumed' }])
+  expect(engine.started).toHaveLength(started)
 })

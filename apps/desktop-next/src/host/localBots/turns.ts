@@ -12,6 +12,8 @@ import { type Book, type ClaimBot, type Ended, type Held, type Store, withTurn }
 //   off      → idle      signed in, the engine runs, and the server has the feature
 //   idle     → idle      a claim finds no turn (204): ask again after POLL_MS
 //   idle     → claimed   a claim answers a turn. It is kept on disk at once
+//   idle     → ending    a claim answers a turn `resumed` that the engine here already took: this app lost it, so the
+//                        agent stops and the turn ends `interrupted` (`not_resumed`)
 //   idle     → backoff   a claim or the feature's read fails: ask again later, twice as late each time
 //   backoff  → idle      the wait is over
 //   idle     → off       the server has no such call (404), or the feature is off
@@ -21,6 +23,7 @@ import { type Book, type ClaimBot, type Ended, type Held, type Store, withTurn }
 //   running  → running   the server heard `user`; then each renew keeps the lease, well inside it
 //   running  → ending    the engine stayed away for ENGINE_GONE_MS, or the app closed before the engine took the message
 //   running  → ending    the engine's turn ended, or a renew said `stop` (the agent is stopped)
+//                        The end goes out as `completed`, `error` or `interrupted`
 //   ending   → idle      the server heard `turnEnd`
 //   any held → idle      `lease_lost` or 404: the turn is another's now. The agent stops, and the turn is dropped
 //   any held → idle      the server was out of reach past the lease: the server ended or gave back the turn
@@ -49,6 +52,8 @@ export interface ForTurns {
   engine: Engine
   store: Store
   computer(): string
+  /** The agents the engine here can run, for the claim. Undefined: not known, so any. */
+  agents?(): Promise<readonly string[] | undefined>
   now?(): number
 }
 
@@ -75,6 +80,9 @@ const LEAST_MS = 500
 /** An engine that does not answer for this long failed the turn. */
 export const ENGINE_GONE_MS = 2 * 60_000
 
+/** A turn's end, as the server takes it. */
+export const STATUS: Record<Ended, string> = { done: 'completed', failed: 'error', stopped: 'interrupted' }
+
 const lost = (error: unknown) => error instanceof GatewayError && (error.status === 404 || (error.status === 409 && error.code === 'lease_lost'))
 const reached = (error: unknown) => error instanceof GatewayError && error.status > 0 && error.status < 500
 const said = (error: unknown) => (error instanceof GatewayError ? (error.code ?? String(error.status)) : (error as Error)?.message)
@@ -82,19 +90,31 @@ const said = (error: unknown) => (error instanceof GatewayError ? (error.code ??
 /** A claim's answer, or undefined when it names no turn this app can run. */
 export function heldOf(answer: unknown): Held | undefined {
   const a = obj(answer)
-  const run = typeof a.run === 'string' ? a.run : str(obj(a.run).id)
-  const b = typeof a.bot === 'string' ? { id: a.bot } : obj(a.bot)
+  // `run` is the bot's run and `bot` the bot, each whole.
+  const run = str(obj(a.run).id)
+  const b = obj(a.bot)
   const [token, inputId, leaseUntilMs] = [str(a.token), str(a.inputId), num(a.leaseUntilMs)]
   if (!run || !token || !inputId || leaseUntilMs === undefined || !str(b.id)) return undefined
   const words = (value: unknown) => str(value) || undefined
   const bot: ClaimBot = { id: str(b.id), name: words(b.name), agent: words(b.agent), model: words(b.model), effort: words(b.effort) }
-  return { run, token, leaseUntilMs, bot: Object.fromEntries(Object.entries(bot).filter(([, value]) => value !== undefined)) as ClaimBot, inputId, generation: num(a.generation) ?? 0, opening: bool(a.opening), prompt: str(a.prompt) }
+  return {
+    run,
+    token,
+    leaseUntilMs,
+    bot: Object.fromEntries(Object.entries(bot).filter(([, value]) => value !== undefined)) as ClaimBot,
+    inputId,
+    generation: num(a.generation) ?? 0,
+    opening: bool(a.opening),
+    prompt: str(a.prompt),
+    ...(a.resumed === true && { resumed: true }),
+  }
 }
 
 export class LocalTurns {
   #state: State = { kind: 'off' }
   #flag: { at: number; on: boolean; scope?: string } = { at: -Infinity, on: false }
   #claimKey: string | undefined
+  #agents: { at: number; names: readonly string[] | undefined } | undefined
   #engineSince: number | undefined
   #timer: ReturnType<typeof setTimeout> | undefined
   #over = true
@@ -115,6 +135,7 @@ export class LocalTurns {
   /** Something changed, such as who is signed in: the next step comes now. */
   poke() {
     if (this.#over) return
+    this.#agents = undefined
     clearTimeout(this.#timer)
     void (this.#stepping ?? this.#loop())
   }
@@ -175,9 +196,10 @@ export class LocalTurns {
   async #claim(rest: Rest, scope: string): Promise<number> {
     // The same key until an answer comes: a turn the server gave to a lost answer is given again, not a second one.
     this.#claimKey ??= randomUUID()
+    const agents = await this.#agentsHere()
     let answer: unknown
     try {
-      answer = await rest.post(CLAIM, { computerId: this.deps.computer() }, { 'Idempotency-Key': this.#claimKey })
+      answer = await rest.post(CLAIM, { computerId: this.deps.computer(), ...(agents && { agents }) }, { 'Idempotency-Key': this.#claimKey })
     } catch (error) {
       if (reached(error)) this.#claimKey = undefined
       if (error instanceof GatewayError && error.status === 404) {
@@ -190,8 +212,25 @@ export class LocalTurns {
     this.#claimKey = undefined
     const held = heldOf(answer)
     if (!held) return this.#to({ kind: 'idle' }, POLL_MS)
+    const was = this.deps.store.read(scope).bots[held.bot.id]
+    const place = held.resumed && was?.generation === held.generation ? was.turns[held.run] : undefined
+    if (was && place) {
+      // This computer took the turn before and lost it: what the agent did with it is not known here.
+      log('info', 'local bot turns: a turn came back that this app lost, ending it')
+      await this.deps.engine.stop(was.session).catch(() => {})
+      this.#keep(scope, (book) => ({ ...book, held: { ...held, began: true, session: was.session, start: place.start, told: true, ended: { status: 'stopped', reason: 'not_resumed' } } }))
+      return this.#to({ kind: 'ending', run: held.run }, 0)
+    }
     this.#keep(scope, (book) => ({ ...book, held }))
     return this.#to({ kind: 'claimed', run: held.run }, 0)
+  }
+
+  /** The engine's agents, read again after FLAG_MS or a poke. */
+  async #agentsHere() {
+    const { agents } = this.deps
+    if (!agents) return undefined
+    if (!this.#agents || this.#now() - this.#agents.at >= FLAG_MS) this.#agents = { at: this.#now(), names: await agents().catch(() => undefined) }
+    return this.#agents.names
   }
 
   #keep(scope: string, change: (book: Book) => Book) {
@@ -218,7 +257,7 @@ export class LocalTurns {
     try {
       if (held.ended) {
         this.#state = { kind: 'ending', run: held.run }
-        await this.#marks(rest, held, { kind: 'turnEnd', status: held.ended.status, ...(held.ended.reason && { reason: held.ended.reason }), ...(held.ended.cut && { cut: true }) })
+        await this.#marks(rest, held, { kind: 'turnEnd', status: STATUS[held.ended.status], ...(held.ended.reason && { reason: held.ended.reason }) })
         const end = held.session ? await engine.head(held.session).catch(() => undefined) : undefined
         this.#keep(scope, ({ held: _held, ...book }) => (held.session && held.start !== undefined ? withTurn(book, held.bot.id, held.session, held.generation, held.run, { start: held.start, ...(end !== undefined && { end }) }) : book))
         return this.#to({ kind: 'idle' }, 0)
@@ -233,13 +272,13 @@ export class LocalTurns {
         return 0
       }
       const ended = await this.#wait(held)
-      if (ended) return this.#end(scope, held, ended, undefined, ended === 'stopped')
+      if (ended) return this.#end(scope, held, ended)
       if (this.#engineSince !== undefined && this.#now() - this.#engineSince > ENGINE_GONE_MS) return this.#end(scope, held, 'failed', 'engine_unavailable')
       const renewed = obj(await rest.post(turnPath(held.run, 'renew'), { token: held.token }))
       const lease = num(renewed.leaseUntilMs) ?? held.leaseUntilMs
       if (renewed.stop === true) {
         await engine.stop(held.session).catch((error: unknown) => log('warn', `local bot turns: the agent did not stop (${said(error)})`))
-        return this.#end(scope, { ...held, leaseUntilMs: lease }, 'stopped', 'stopped', true)
+        return this.#end(scope, { ...held, leaseUntilMs: lease }, 'stopped')
       }
       this.#hold(scope, { ...held, leaseUntilMs: lease })
       return 0
@@ -291,9 +330,9 @@ export class LocalTurns {
     }
   }
 
-  #end(scope: string, held: Held, status: Ended, reason?: string, cut?: boolean) {
+  #end(scope: string, held: Held, status: Ended, reason?: string) {
     this.#engineSince = undefined
-    this.#hold(scope, { ...held, ended: { status, ...(reason && { reason }), ...(cut && { cut }) } })
+    this.#hold(scope, { ...held, ended: { status, ...(reason && { reason }) } })
     return this.#to({ kind: 'ending', run: held.run }, 0)
   }
 }

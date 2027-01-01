@@ -28,6 +28,8 @@ export interface Held {
   /** The turn opens a new conversation. */
   opening: boolean
   prompt: string
+  /** This computer claimed the turn before, and may have started it. */
+  resumed?: boolean
   /** The server heard `turnStart`: the turn is never given to another computer. */
   began?: boolean
   /** The engine's session and turn, once it took the message. `start`: the seq of its first event. */
@@ -37,7 +39,7 @@ export interface Held {
   /** The server heard `user`: the engine has the message. */
   told?: boolean
   /** How it ended, until the server heard `turnEnd`. */
-  ended?: { status: Ended; reason?: string; cut?: boolean }
+  ended?: { status: Ended; reason?: string }
 }
 
 /** Where a turn is in its bot's session, by event seq. No `end`: it runs, or this app closed before it ended. */
