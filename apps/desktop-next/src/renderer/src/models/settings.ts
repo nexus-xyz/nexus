@@ -42,7 +42,7 @@ export interface Settings {
   pinPrompt: boolean
   /** Artifacts as a gallery, not as a list. */
   gallery: boolean
-  /** A soft sound when the person sends and when an answer is there (./cue.ts). */
+  /** Sounds for sends, answers and Channels notifications (./cue.ts). */
   sounds: boolean
   agentLogos: boolean
   /** The IDE's editor takes vim's keys. */

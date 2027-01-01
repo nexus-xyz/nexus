@@ -1,3 +1,4 @@
+import { cue } from '@/models/cue'
 import { flushKept, kept } from '@/models/kept'
 import { onScopeReset, samePerson, scopedStore } from '@/models/scope'
 import { call } from '@/services/platform'
@@ -70,7 +71,7 @@ export function setDraft(at: string, text: string, picked?: Mention, restore?: M
   useDrafts.put(at, text || undefined)
 }
 
-export async function post(pending: Pending, opened?: (root: string) => void) {
+export async function post(pending: Pending, { opened, replay }: { opened?: (root: string) => void; replay?: boolean } = {}) {
   const { key, text, channel, re, attachments, nexus } = pending
   const same = samePerson()
   usePosts.put(key, { ...pending, failed: undefined })
@@ -79,6 +80,7 @@ export async function post(pending: Pending, opened?: (root: string) => void) {
     const posted = await call('board.post', { ...(re ? { re } : { channel }), text, key, attachments })
     // Somebody else is here now. For who wrote it, the next time asks again with the same key.
     if (!same()) return
+    if (!replay) cue('send')
     // A pre-upgrade outbox may hold a boolean. It contains no provider consent.
     if (nexus && typeof nexus === 'object' && asksNexus(text)) {
       const root = re ?? posted.id
@@ -94,7 +96,7 @@ export async function post(pending: Pending, opened?: (root: string) => void) {
   }
 }
 
-export const send = (channel: string, text: string, re?: string, attachments?: string[], nexus?: Intent, opened?: (root: string) => void) => post({ key: newKey(), channel, text, re, attachments, nexus, at: Date.now() }, opened)
+export const send = (channel: string, text: string, re?: string, attachments?: string[], nexus?: Intent, opened?: (root: string) => void) => post({ key: newKey(), channel, text, re, attachments, nexus, at: Date.now() }, { opened })
 export const discard = (key: string) => usePosts.put(key, undefined)
 
 /** The posts to one conversation or thread that are on their way or failed, the oldest first. */
@@ -108,7 +110,7 @@ const FRESH = 10 * 60_000
 function goOn() {
   for (const one of Object.values(usePosts.getState())) {
     if (!one || one.failed) continue
-    if (Date.now() - one.at < FRESH) void post(one)
+    if (Date.now() - one.at < FRESH) void post(one, { replay: true })
     else usePosts.put(one.key, { ...one, failed: "No reply from Nexus. You can safely try again: it won't post twice." })
   }
 }

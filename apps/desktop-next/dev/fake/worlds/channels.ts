@@ -39,10 +39,6 @@ export const board: BoardSeed = {
     { channel: 'releases', by: 'nexus', re: 'prior', id: 'answer', text: 'The release includes a new search bar.', ago: 1199 },
     { channel: 'dm/u_ana-u_sam', by: 'u_ana', ago: 64, text: 'Can you look at the hero image later?' },
   ],
-  incoming: [
-    { channel: 'dm/u_kit-u_sam', by: 'u_kit', text: 'Are you free at three?' },
-    { channel: 'releases', by: 'u_kit', text: 'Draft notes are up.' },
-  ],
 }
 
 export default {

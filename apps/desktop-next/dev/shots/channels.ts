@@ -55,6 +55,29 @@ const disconnect = (keyboard: boolean) => ({
 })
 
 export default {
+  notification: {
+    world: 'channels-incoming',
+    path: '/channel/general',
+    run: async (page) => {
+      const popup = page.getByRole('region', { name: /Notifications/ }).getByRole('listitem')
+      await popup.getByText('Are you free at three?').waitFor()
+      await popup.getByText('Kit Moreno').waitFor()
+      await popup.hover()
+      const composer = page.locator('[data-composer]')
+      const box = await popup.boundingBox()
+      assert.ok(box && box.y + box.height <= (await composer.boundingBox())!.y, 'The notification covers the message box')
+    },
+  },
+  'open-notification': {
+    world: 'channels-incoming',
+    path: '/channel/general',
+    run: async (page) => {
+      const popup = page.getByRole('region', { name: /Notifications/ })
+      await popup.getByRole('button', { name: 'Open' }).click()
+      await page.getByRole('log', { name: 'Messages' }).locator('article[aria-current]').getByText('Are you free at three?').waitFor()
+      await popup.getByRole('listitem').waitFor({ state: 'hidden' })
+    },
+  },
   actions: { world: 'channels', path: '/channel/general', run: actions },
   'actions-phone': { world: 'channels', path: '/channel/general', size: [390, 844], run: actions },
   // The consent, before any press.
@@ -304,7 +327,7 @@ export default {
   },
   // What others posted since: the rows are marked, and the tab has its dot for the direct message.
   unread: {
-    world: 'channels',
+    world: 'channels-incoming',
     path: '/channel/general',
     run: async (page) => {
       await page.getByRole('tab', { name: /^Channels/ }).click()
@@ -318,7 +341,7 @@ export default {
     },
   },
   'read-inbox': {
-    world: 'channels',
+    world: 'channels-incoming',
     path: '/channel/general',
     run: async (page) => {
       await page.getByRole('button', { name: 'releases, unread' }).waitFor()

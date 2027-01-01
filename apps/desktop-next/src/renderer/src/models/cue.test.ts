@@ -11,8 +11,27 @@ const row = (busy: boolean, state?: string, id = 'a') => ({ id, busy, ...(state 
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.useRealTimers()
   useSettings.setState({ sounds: true, reduceMotion: false })
   played.mockClear()
+  byComputer.mockClear()
+})
+
+it('rings once for a burst of messages in the background, and stays quiet when sounds are off', () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('document', { hasFocus: () => false })
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  byComputer.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+  cue('message')
+  cue('message')
+  expect(byComputer).toHaveBeenCalledExactlyOnceWith('app.cue', { cue: 'message' })
+  vi.advanceTimersByTime(2_000)
+  useSettings.setState({ sounds: false })
+  cue('message')
+  expect(byComputer).toHaveBeenCalledTimes(1)
+  useSettings.setState({ sounds: true })
+  cue('message')
+  expect(byComputer).toHaveBeenCalledTimes(2)
 })
 
 const plays = async ({ front = true, system = false, session = undefined as string | undefined } = {}) => {

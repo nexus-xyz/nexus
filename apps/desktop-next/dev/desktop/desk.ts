@@ -73,7 +73,7 @@ export async function updateFeed(home: string, { damaged = false } = {}) {
 
 export const desktop: Checks = {
   'channels: a direct message rings once with two windows, opens on a press, and never for what is on screen': {
-    world: 'channels',
+    world: 'channels-incoming',
     async run({ app, page }) {
       await go(page, '/channel/general')
       // In front, and somewhere else: a line in the window. A post that names nobody rings nowhere.
@@ -81,6 +81,14 @@ export const desktop: Checks = {
       assert.equal(await page.getByText('Draft notes are up.').count(), 0)
       const [second] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Control+Shift+N')])
       await second.locator('html[data-ready]').waitFor()
+      // Only one window should play the sound for a system notification.
+      const tabs = [page, second]
+      for (const tab of tabs) await tab.evaluate(() => {
+        window.nexus!.on('app.desktop.open', (request) => {
+          if (request.kind === 'message' && !request.popup) document.documentElement.dataset.rings = String(Number(document.documentElement.dataset.rings ?? 0) + 1)
+        })
+      })
+      const rings = async () => (await Promise.all(tabs.map((tab) => tab.evaluate(() => Number(document.documentElement.dataset.rings ?? 0))))).reduce((a, b) => a + b)
       const poke = () => call(page, 'board.post', { channel: 'general', text: 'poke', key: crypto.randomUUID() })
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((win) => win.hide()))
       await poke()
@@ -88,8 +96,9 @@ export const desktop: Checks = {
       assert.equal(rang.title, 'Ana Souza')
       await pause(3_000)
       assert.equal((await notes()).filter(({ body }) => body === 'Poke back').length, 1)
+      assert.equal(await rings(), 1)
       await desk.clickNote(rang.id)
-      await until(async () => assert.ok((await windows(app)).some((win) => win.visible && win.url.includes('#/channel/dm%2Fu_ana-u_sam'))))
+      await until(async () => assert.ok((await windows(app)).some((win) => win.visible && win.url.includes('#/channel/dm%2Fu_ana-u_sam?message='))))
       // On screen now: nothing more tells of it.
       await desk.clearNotes()
       await poke()

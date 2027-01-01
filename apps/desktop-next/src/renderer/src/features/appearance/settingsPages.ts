@@ -8,7 +8,7 @@ const APPEARANCE = [
   { anchor: 'transparency', label: 'Transparency', words: 'opaque solid frost glass blur see-through translucent window background' },
   { anchor: 'text-size', label: 'Text size', words: 'zoom font size larger bigger smaller scale' },
   { anchor: 'motion', label: 'Reduce motion', words: 'animations effects accessibility disable' },
-  { anchor: 'sounds', label: 'Sounds', words: 'sound audio silent noise effects send reply' },
+  { anchor: 'sounds', label: 'Sounds', words: 'sound audio silent noise effects send reply channels direct messages dm mentions' },
   { anchor: 'pin-prompt', label: 'Pin the prompt while scrolling', words: 'sticky my message stays on top' },
   { anchor: 'team', label: 'Show team in sidebar', words: 'online teammates' },
   { anchor: 'replies', label: 'Reply streaming', words: 'show replies word paragraph' },

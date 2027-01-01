@@ -47,7 +47,7 @@ it.each(['win32', 'linux'])('on %s the page plays it', (platform) => {
   expect(playCue('send')).toBe(false)
   expect(system.runs).toEqual([])
 })
-it.each(['send', 'answer'] as const)('%s is as loud and as long as the page makes it', (cue) => {
+it.each(['send', 'answer', 'message'] as const)('%s is as loud and as long as the page makes it', (cue) => {
   const wav = wavOf(cue)
   const levels = Array.from({ length: (wav.length - 44) / 4 }, (_, at) => Math.abs(wav.readInt16LE(44 + at * 4)) / 32_767)
   const loudest = Math.max(...levels)

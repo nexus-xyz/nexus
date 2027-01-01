@@ -236,6 +236,7 @@ const WANTED: [string, string][] = [
   ['zoom', 'appearance:text-size'],
   ['blur', 'appearance:transparency'],
   ['animations', 'appearance:motion'],
+  ['channels sound', 'appearance:sounds'],
   ['notifications', 'notifications'],
   ['notfications', 'notifications'],
   ['mute', 'notifications:pause'],
