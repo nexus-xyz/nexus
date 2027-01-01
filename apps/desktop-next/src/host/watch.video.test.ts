@@ -36,7 +36,7 @@ it('keeps Browser but does not offer or forward Video in a default build', async
   const watch = new NewsWatch('1', () => local.transport, () => {}, tool)
   try {
     watch.start('local', local.transport)
-    expect(await local.connect()).toEqual(['browser'])
+    expect(await local.connect()).toEqual(['browser', 'signIn'])
     local.ask('video', 'film')
     local.ask('browser', 'web')
     await vi.waitFor(() => expect(tool).toHaveBeenCalledWith(expect.objectContaining({ feature: 'browser' })))
@@ -55,8 +55,8 @@ it('offers Video locally, ignores cloud Video, and routes one answer to the requ
   watch.start('local', local.transport)
   watch.start('cloud', cloud.transport)
   try {
-    expect(await local.connect()).toEqual(['browser', 'video'])
-    expect(await cloud.connect()).toEqual(['browser'])
+    expect(await local.connect()).toEqual(['browser', 'video', 'signIn'])
+    expect(await cloud.connect()).toEqual(['browser', 'signIn'])
     cloud.ask('video', 'cloud')
     cloud.ask('browser', 'web')
     local.ask('video', 'film')

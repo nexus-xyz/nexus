@@ -61,7 +61,9 @@ export class NewsWatch {
       return token
     })
     const receive = (request: UiRequest) => this.#asked(source, request)
-    const screenWork = VIDEO && name === 'local' ? { browser: receive, video: receive } : { browser: receive }
+    // A sign-in comes from a cloud machine's command, through the engine or Nexus's cloud (src/main/web/signIn.ts).
+    const signIn = name === 'local' || name === 'cloud' ? { signIn: receive } : {}
+    const screenWork = VIDEO && name === 'local' ? { browser: receive, video: receive, ...signIn } : { browser: receive, ...signIn }
     const client = new Client({ client: { name: 'nexus-desktop-electron-news', version: this.version }, tokens, screenWork }, away ? heldTransport(away, this.transport(() => away.open())) : (server as Transport))
     const source: Source = { client, sessions: new SessionList(), unsure: false, projects: [], watches: [], prompts: new Map(), busy: new Set(), ending: new Set(), ends: new Map() }
     this.#sources.set(name, source)
@@ -146,7 +148,7 @@ export class NewsWatch {
 
   #asked(source: Source, { id, session, feature, command, args }: UiRequest) {
     // The engine sends one that waits again after each reconnect.
-    const which = feature === 'browser' ? 'browser' : feature === 'video' ? 'video' : null
+    const which = feature === 'browser' ? 'browser' : feature === 'video' ? 'video' : feature === 'signIn' ? 'signIn' : null
     if (!which || !session || typeof session !== 'string' || !id || typeof command !== 'string') return
     const previous = this.#tools.get(id)
     if (which === 'video' && command === 'video_cancel') {
@@ -164,15 +166,16 @@ export class NewsWatch {
     this.#tools.set(id, { source, session, listed: false, video })
     this.tool({ kind: 'tool', feature: which, id, session, tool: command, args: video ? args : args ?? {} })
   }
-  answer(id: string, answer: unknown) {
+  /** `error`: the app could not do it. The protocol has a field of its own for that. */
+  answer(id: string, answer: unknown, error?: string) {
     const tool = this.#tools.get(id)
     if (!tool || tool.video?.reply) return
     if (tool.video) tool.video.reply = { answer }
     else this.#tools.delete(id)
-    this.#reply(id, tool, answer)
+    this.#reply(id, tool, answer, error)
   }
-  #reply(id: string, tool: WaitingTool, answer: unknown) {
-    tool.source.client.call('answerUiRequest', { request: id, answer }).then(() => {
+  #reply(id: string, tool: WaitingTool, answer: unknown, error?: string) {
+    tool.source.client.call('answerUiRequest', error ? { request: id, error } : { request: id, answer }).then(() => {
       if (tool.video && this.#tools.get(id) === tool) this.#over(id)
     }, (error: Error) => log('warn', `a session tool: ${error.message}`))
   }
@@ -232,7 +235,8 @@ export class NewsWatch {
         source.client.call('getSession', { session: id }).then(
           async ({ prompts }) => {
             this.#readTools(id, prompts)
-            // An app answers a Browser, Video or window request by itself, in a moment. The person has nothing to do.
+            // An app answers a Browser, Video or window request by itself, in a moment. The person has nothing to do. A
+            // sign-in is the person's, but its tab in the Browser tells them of it.
             const open = prompts.filter(({ kind, feature }) => kind !== 'ui' || feature === 'secret' || feature === WRITE_FEATURE)
             const inputs = await requests(source.client, id).catch(() => new Map<string, Asked>())
             entry.list = open.map(({ requestId, summary }) => {

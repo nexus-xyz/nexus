@@ -105,6 +105,25 @@ it('asks the gate to confirm a purchase, and clicks only the control the person 
   expect(await run('browser_click', { selector: '#b', ...gate(['shop.example'], { confirmed: asked.control }) })).toMatchObject({ result: 'ok' })
 })
 
+it('neither lists, reads, drives nor reuses a tab of the person alone, such as a sign-in', async () => {
+  const { run, browser, tabs, agent } = setUp()
+  const signIn = Object.assign(browser.newTab('https://github.com/login/oauth/authorize'), { person: true })
+  const all = gate([], null, true)
+  expect(await run('browser_tabs', all)).toEqual({ active: null, tabs: [] })
+  await expect(run('browser_read', { ...all, tab: signIn.id })).rejects.toThrow(/no such tab/)
+  // The active tab is the person's: the agent has none to act in, and opens its own.
+  await expect(run('browser_read', all)).rejects.toThrow(/browser_open/)
+  expect(await run('browser_open', { url: 'https://docs.example/', ...all })).toMatchObject({ tab: 2 })
+  expect(signIn.url).toBe('https://github.com/login/oauth/authorize')
+  expect(tabs).toHaveLength(2)
+  expect(done).toEqual([])
+  // Stopping the session leaves the sign-in loading.
+  const stop = vi.fn()
+  Object.assign(signIn.contents, { isLoadingMainFrame: () => true, stop })
+  agent.revoke()
+  expect(stop).not.toHaveBeenCalled()
+})
+
 it('keeps the tabs of the agent when the person takes over, and goes on after Resume', async () => {
   const { run, agent, browser } = setUp()
   await run('browser_open', { url: 'https://docs.example/', ...gate(['docs.example']) })
