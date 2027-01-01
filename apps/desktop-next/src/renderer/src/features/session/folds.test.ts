@@ -24,6 +24,17 @@ describe('the cards of steps', () => {
     expect(drawn(rows.slice(0, 2))).toEqual(['text', 'shut 1/1 Read'])
   })
 
+  it('says the same when it folds again, and anew once a step or the agent moves on', () => {
+    const read = tool('Read')
+    const rows = [say('a'), read, tool('Bash', 'running')]
+    expect(fold([...rows], none, true)).toEqual(fold(rows, none, true))
+    // The same first step, with the command now done, and then with the agent gone on.
+    const done = [say('a'), read, tool('Bash')]
+    expect(cardOf(done.slice(1), true).label).toBe('Exploring a file, running a command')
+    expect(cardOf([...done.slice(1), say('b')], true).label).toBe('Explored a file, ran a command')
+    expect(cardOf([read, tool('Bash', 'failed', { command: 'npm test' })], false).failed).toBe(1)
+  })
+
   it('keeps what the person said of it', () => {
     const rows = [tool('Read'), tool('Bash')]
     const key = new Set([`card:${rows[0]!.key}`])
