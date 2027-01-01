@@ -1,10 +1,3 @@
-import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
-import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
-import { TeX } from "mathjax-full/js/input/tex.js";
-import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
-import { mathjax } from "mathjax-full/js/mathjax.js";
-import { SVG } from "mathjax-full/js/output/svg.js";
-
 /**
  * A formula drawn as SVG paths in `currentColor`, and its size in ems of the text it sits in: `depth` is how far it
  * reaches below the baseline.
@@ -22,6 +15,16 @@ export interface Formula {
 let toSvg: ((tex: string, display: boolean) => string) | undefined;
 
 function setUp() {
+  // MathJax loads with the first formula, not with the app. The root layout draws Markdown, and Metro runs every module
+  // a file imports when that file loads: imported above, all of MathJax's TeX packages ran at each start.
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const { liteAdaptor } = require("mathjax-full/js/adaptors/liteAdaptor.js") as typeof import("mathjax-full/js/adaptors/liteAdaptor.js");
+  const { RegisterHTMLHandler } = require("mathjax-full/js/handlers/html.js") as typeof import("mathjax-full/js/handlers/html.js");
+  const { TeX } = require("mathjax-full/js/input/tex.js") as typeof import("mathjax-full/js/input/tex.js");
+  const { AllPackages } = require("mathjax-full/js/input/tex/AllPackages.js") as typeof import("mathjax-full/js/input/tex/AllPackages.js");
+  const { mathjax } = require("mathjax-full/js/mathjax.js") as typeof import("mathjax-full/js/mathjax.js");
+  const { SVG } = require("mathjax-full/js/output/svg.js") as typeof import("mathjax-full/js/output/svg.js");
+  /* eslint-enable @typescript-eslint/no-require-imports */
   const adaptor = liteAdaptor();
   RegisterHTMLHandler(adaptor);
   const packages = AllPackages.filter((name) => name !== "html" && name !== "noerrors");
