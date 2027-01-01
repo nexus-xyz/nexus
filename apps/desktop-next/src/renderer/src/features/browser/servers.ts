@@ -18,6 +18,13 @@ export function serversIn(rows: readonly Row[]): string[] {
 }
 /** A selector asks on every token, and reading 200 rows takes a while. */
 const read = new WeakMap<readonly Row[], string[]>()
+/**
+ * While a sub-agent writes, each draw makes a new array of the same rows (models/sessions/live.ts), so `read` misses.
+ * A row keeps its object while it says the same, so what it names is kept per row. Its children are not in it.
+ */
+const named = new WeakMap<Row, string[]>()
+/** The tool row that holds a writing sub-agent is a new object on each draw, with the same input. */
+const inputs = new WeakMap<object, string>()
 
 function find(rows: readonly Row[]): string[] {
   const found = new Set<string>()
@@ -25,10 +32,25 @@ function find(rows: readonly Row[]): string[] {
     for (const row of rows.slice(-ROWS).reverse()) {
       if (found.size >= MOST) return
       if (row.kind === 'tool') read(row.children)
-      const text = row.kind === 'text' ? row.text : row.kind === 'tool' ? `${JSON.stringify(row.input).slice(0, 4_000)}\n${row.output?.slice(-20_000) ?? ''}` : ''
-      for (const [address] of [...text.matchAll(ADDRESS)].reverse()) if (found.size < MOST) found.add(clean(address))
+      for (const address of namedIn(row)) if (found.size < MOST) found.add(address)
     }
   }
   read(rows)
   return [...found]
+}
+
+/** The addresses in a row's own text, newest first. */
+function namedIn(row: Row): string[] {
+  let addresses = named.get(row)
+  if (!addresses) {
+    const text = row.kind === 'text' ? row.text : row.kind === 'tool' ? `${inputOf(row.input)}\n${row.output?.slice(-20_000) ?? ''}` : ''
+    named.set(row, (addresses = [...text.matchAll(ADDRESS)].reverse().map(([address]) => clean(address))))
+  }
+  return addresses
+}
+
+function inputOf(input: Record<string, unknown>): string {
+  let text = inputs.get(input)
+  if (text === undefined) inputs.set(input, (text = JSON.stringify(input).slice(0, 4_000)))
+  return text
 }
