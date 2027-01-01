@@ -171,6 +171,13 @@ Open takes the person to the message, including its thread.
 The board confirms a send before the app plays the tap. Automatic retries stay silent.
 Settings → Appearance → Sounds controls both sounds. Reduce motion silences them.
 
+### Channels profiles
+
+Hovering over a name or photo opens a preview and leaves the cursor in the message box.
+Selecting a person opens a panel in the conversation. The thread stays mounted so its draft survives.
+The preview uses the cached photo. Only the panel asks for the original.
+Both views match people by their Nexus user ID. Only your own profile shows local time and notification settings.
+
 ## 6. Look
 
 - `ui/tokens.css` is the only place for colours and sizes. A colour is one `light-dark()` value, so any part of the page can show either theme.
