@@ -24,6 +24,22 @@ const showTools = async (page: Page) => {
   if (await more.isVisible()) await more.click()
 }
 
+const previewSelf = async (page: Page) => {
+  const box = page.getByRole('textbox', { name: 'Message #general' })
+  await box.fill('Yes, the redirect shipped this morning.')
+  await box.press('Enter')
+  const log = page.getByRole('log', { name: 'Messages' })
+  const author = log.getByRole('button', { name: 'About Sam Example' })
+  await author.waitFor()
+  // The pending row briefly sits below the confirmed post, moving the target as it goes away.
+  await log.getByText('Sending…').waitFor({ state: 'hidden' })
+  await author.hover()
+  const card = page.getByRole('group', { name: 'Profile preview for Sam Example' })
+  await card.getByText('Sam Example (you)').waitFor()
+  await card.getByText(/local time/).waitFor()
+  return card.getByRole('button', { name: 'Set status' })
+}
+
 const showChannels = async (page: Page) => {
   const sidebar = page.getByRole('button', { name: 'Show sidebar', exact: true })
   const channels = page.getByRole('tab', { name: /^Channels(?:, unread)?$/ })
@@ -116,8 +132,112 @@ export default {
     world: 'channels',
     path: '/channel/general',
     run: async (page) => {
-      await page.getByRole('button', { name: /^About / }).first().click()
-      await page.getByRole('button', { name: 'Message', exact: true }).waitFor()
+      const author = page.getByRole('button', { name: 'About Ana Souza' }).last()
+      await author.hover()
+      const card = page.getByRole('group', { name: 'Profile preview for Ana Souza' })
+      await card.waitFor()
+      await author.press('Enter')
+      const panel = page.getByRole('complementary', { name: 'Profile' })
+      await card.waitFor({ state: 'hidden' })
+      await panel.getByText('ana@example.com').waitFor()
+      await panel.getByText(/Online/).waitFor()
+      await panel.locator('img').waitFor()
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'hidden' })
+      await author.and(page.locator(':focus')).waitFor()
+      await author.click()
+      await panel.getByRole('button', { name: 'Message', exact: true }).waitFor()
+    },
+  },
+  'profile-hover': {
+    world: 'channels',
+    path: '/channel/general',
+    run: async (page) => {
+      const composer = page.getByRole('textbox', { name: 'Message #general' })
+      await composer.focus()
+      const author = page.getByRole('button', { name: 'About Ana Souza' }).last()
+      const card = page.getByRole('group', { name: 'Profile preview for Ana Souza' })
+      await author.hover()
+      await card.getByText('@ana').waitFor()
+      await card.hover()
+      assert.ok(await composer.evaluate((el) => el === document.activeElement))
+      await page.mouse.move(10, 10)
+      await card.waitFor({ state: 'hidden' })
+      await page.locator('article[data-message=hello] button[aria-hidden=true]').first().hover()
+      await card.getByText(/Online/).waitFor()
+      await card.getByRole('button', { name: 'View profile' }).hover()
+    },
+  },
+  'profile-self': {
+    world: 'channels',
+    path: '/channel/dm%2Fu_ana-u_sam',
+    run: async (page) => {
+      const members = page.getByRole('button', { name: 'Members, 2' })
+      await members.click()
+      await page.getByRole('button', { name: 'About Sam Example' }).click()
+      const panel = page.getByRole('complementary', { name: 'Profile' })
+      await panel.and(page.locator(':focus')).waitFor()
+      await page.keyboard.press('Escape')
+      await members.and(page.locator(':focus')).waitFor()
+      await members.click()
+      await page.getByRole('button', { name: 'About Sam Example' }).click()
+      await panel.getByText(/local time/).waitFor()
+      assert.equal(await panel.getByRole('button', { name: 'Message', exact: true }).count(), 0)
+      await panel.getByRole('button', { name: 'Set status' }).click()
+      await panel.getByRole('switch', { name: /Show when/ }).click()
+      await panel.getByText('Hidden from teammates').waitFor()
+      await panel.getByRole('button', { name: 'Done' }).click()
+    },
+  },
+  'profile-self-hover': {
+    world: 'channels',
+    path: '/channel/general',
+    run: async (page) => (await previewSelf(page)).hover(),
+  },
+  'profile-edit': {
+    world: 'channels',
+    path: '/channel/general',
+    run: async (page) => {
+      await (await previewSelf(page)).click()
+      const panel = page.getByRole('complementary', { name: 'Profile' })
+      await panel.getByRole('switch', { name: /Show when/ }).waitFor()
+      await panel.getByRole('button', { name: 'Edit profile' }).click()
+      await page.getByRole('textbox', { name: 'Title', exact: true }).waitFor()
+    },
+  },
+  'profile-hover-message': {
+    world: 'channels',
+    path: '/channel/general',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'About Kit Moreno' }).last().hover()
+      const card = page.getByRole('group', { name: 'Profile preview for Kit Moreno' })
+      await card.getByRole('button', { name: 'Message', exact: true }).click()
+      await page.getByRole('textbox', { name: 'Message Kit Moreno' }).waitFor()
+      await card.waitFor({ state: 'hidden' })
+    },
+  },
+  'profile-phone': {
+    world: 'channels',
+    path: '/channel/dm%2Fu_kit-u_sam',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByRole('heading', { name: 'Kit Moreno' }).getByRole('button').click()
+      const panel = page.getByRole('complementary', { name: 'Profile' })
+      await panel.getByText('Offline').waitFor()
+      await panel.getByText('kit@example.com').waitFor()
+      assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    },
+  },
+  'profile-thread': {
+    world: 'channels',
+    path: '/channel/general?thread=hello',
+    run: async (page) => {
+      const thread = page.getByRole('complementary', { name: 'Thread' })
+      await thread.getByRole('textbox', { name: 'Reply' }).fill('Hold this reply')
+      await thread.getByRole('button', { name: 'About Kit Moreno' }).hover()
+      await page.getByRole('button', { name: 'View profile' }).click()
+      await page.getByRole('button', { name: 'Close profile' }).click()
+      assert.equal(await thread.getByRole('textbox', { name: 'Reply' }).inputValue(), 'Hold this reply')
     },
   },
   'synced-message': {

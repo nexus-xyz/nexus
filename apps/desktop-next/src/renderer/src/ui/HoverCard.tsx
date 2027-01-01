@@ -1,4 +1,5 @@
 import * as P from '@radix-ui/react-popover'
+import { Slot } from '@radix-ui/react-slot'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { Comes, getParts } from './Comes'
@@ -22,8 +23,17 @@ export const isWarm = (now: number, open: boolean, closed: number) => open || no
 /** `inline`: around words in a line of text. The card then opens over or under the line, not beside it,
  * and has a height of its own: it goes to the side that has room. `className`: its width and padding; give `''` with a
  * `HoverCardFrame`, which has its own. */
-export function HoverCard({ children, card, off, inline, className = 'w-72 p-3' }: { children: ReactNode; card(): ReactNode; /** There is nothing to show. */ off?: boolean; inline?: boolean; className?: string }) {
-  const Around = inline ? 'span' : 'div'
+export function HoverCard({ children, card, off, inline, asChild, className = 'w-72 p-3' }: {
+  children: ReactNode
+  card(close: () => void): ReactNode
+  /** There is nothing to show. */
+  off?: boolean
+  inline?: boolean
+  /** Use the button itself as the anchor, so it keeps its place in a flex row. */
+  asChild?: boolean
+  className?: string
+}) {
+  const Around = asChild ? Slot : inline ? 'span' : 'div'
   const [open, setOpen] = useState(false)
   // It opened, or closed, in another card's place: it neither comes nor goes, it is there or not.
   const [instant, setInstant] = useState(false)
@@ -74,7 +84,7 @@ export function HoverCard({ children, card, off, inline, className = 'w-72 p-3' 
         <Around
           onPointerEnter={(e) => {
             if (e.pointerType !== 'mouse') return
-            if (!off && !used) getParts(card())
+            if (!off && !used) getParts(card(hide))
             stop()
             // Back from its own card: it stays as it is.
             if (off || open) return
@@ -83,6 +93,7 @@ export function HoverCard({ children, card, off, inline, className = 'w-72 p-3' 
           }}
           onPointerLeave={() => later(false, LEAVE)}
           onPointerDown={hide}
+          onClick={asChild ? hide : undefined}
           onContextMenu={hide}
         >
           {children}
@@ -105,7 +116,7 @@ export function HoverCard({ children, card, off, inline, className = 'w-72 p-3' 
             className={cn('animate-pop z-50 flex flex-col rounded-md bg-menu floats text-sm text-foreground shadow-pop ring-1 ring-ring-menu outline-none', !inline && 'max-h-(--radix-popover-content-available-height)', className)}
           >
             <Comes>
-              <Card of={card} />
+              <Card of={() => card(hide)} />
             </Comes>
           </P.Content>
         </P.Portal>

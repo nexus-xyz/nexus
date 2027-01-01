@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { BoardInfo, BoardRoom } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
 import { keyCaps } from '@/models/keys'
-import { navigate, replaceRoute } from '@/models/navigation'
+import { navigate, replaceRoute, useNavigation } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { useTitle } from '@/lib/useTitle'
 import { Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, Tooltip, ViewBar } from '@/ui'
@@ -20,6 +20,8 @@ import { useSlackHistory } from '../slack'
 import { Composer } from './Composer'
 import { ThreadSession } from './ThreadSession'
 import { Message } from './Message'
+import { Profile, type Selection, ShowProfile } from './Profile'
+import { ProfilePanel } from './ProfilePanel'
 import { PrivateAsk } from './PrivateAsk'
 import { Rows } from './Rows'
 import { userOf } from '../people'
@@ -56,6 +58,17 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
   const room = useDirectory().data?.rooms?.find((one) => one.path === channel)
   const direct = channel.startsWith('dm/')
   const title = direct ? (room ? roomName(room, info.me, info.people) : 'Direct message') : channel
+  const other = direct && room?.members.length === 2 ? info.people.find((one) => one.actor !== info.me && inRoom(room, one.actor)) : undefined
+  const [profile, setProfile] = useState<Selection>()
+  // A search result or notification can lead to another message in this same conversation.
+  useEffect(() => useNavigation.subscribe(({ route }, was) => {
+    if (route !== was.route) setProfile(undefined)
+  }), [])
+  const closeProfile = () => {
+    setProfile(undefined)
+    const back = profile?.trigger
+    if (back) requestAnimationFrame(() => back.focus({ preventScroll: true }))
+  }
   const threads = useThreads(channel)
   const unread = useMarks((marks) => marks.paths.includes(channel))
   const inSlack = useSlackHistory().data?.[channel]
@@ -73,35 +86,45 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
     if (away) replaceRoute('channel', { channel, thread: wanted, message: wanted })
   }, [away, channel, wanted])
   // The same one each time, or every message draws again.
-  const reply = useCallback((id: string) => navigate('channel', { channel, thread: id }), [channel])
+  const reply = useCallback((id: string) => {
+    setProfile(undefined)
+    navigate('channel', { channel, thread: id })
+  }, [channel])
   const [searching, setSearching] = useState(false)
   // Never beside a direct message or a private group.
   const agent = useQuery({ queryKey: ['private-ask'], queryFn: () => call('privateAsk.available'), staleTime: 300_000 }).data && !direct && !room
   const [asking, setAsking] = useState(false)
+  const showingAsk = asking && !profile
+  const toggleAsk = useCallback(() => {
+    setProfile(undefined)
+    setAsking(!showingAsk)
+  }, [showingAsk])
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase()
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || (key !== 'f' && !(key === 'j' && agent))) return
       event.preventDefault()
       if (key === 'f') setSearching(true)
-      else setAsking((now) => !now)
+      else toggleAsk()
     }
     window.addEventListener('keydown', press)
     return () => window.removeEventListener('keydown', press)
-  }, [agent])
+  }, [agent, toggleAsk])
   const tools = (
     <>
       <Mute channel={channel} />
       {inSlack && <Button variant="ghost" icon={SLACK} aria-label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })}>History</Button>}
-      {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
+      {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={showingAsk} onClick={toggleAsk} />}
       <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />
     </>
   )
   return (
-    <>
+    <ShowProfile.Provider value={setProfile}>
       <ViewBar border className={room?.synced ? '@container/top h-auto flex-wrap gap-y-0' : '@container/top'}>
         <Icon icon={direct ? Users : Hash} className="text-icon" />
-        <h1 className="min-w-0 flex-1 truncate text-base leading-bar font-semibold">{title}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-base leading-bar font-semibold" aria-label={title}>
+          {other ? <Profile person={other} info={info} className="no-drag max-w-full truncate rounded-sm align-top hover:underline">{title}</Profile> : title}
+        </h1>
         <IconButton icon={Search} label="Search messages" shortcut={keyCaps('Mod+F')} size="sm" className="no-drag" onClick={() => setSearching(true)} />
         {room?.synced && <span className="shrink-0 text-xs text-faint @max-[560px]/top:order-last @max-[560px]/top:basis-full @max-[560px]/top:pb-2">Direct message synced with Slack</span>}
         <div className="hidden @md/top:contents">{tools}</div>
@@ -113,7 +136,7 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
         </Popover>
       </ViewBar>
       <div className="@container relative flex min-h-0 flex-1">
-        <div className={`flex min-w-0 flex-1 flex-col ${thread || (asking && agent) ? '@max-3xl:invisible' : ''}`}>
+        <div className={`flex min-w-0 flex-1 flex-col ${profile || thread || (asking && agent) ? '@max-3xl:invisible' : ''}`}>
           {threads.isPending ? (
             <Rows />
           ) : threads.isError && !roots ? (
@@ -133,10 +156,13 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
           )}
           <Composer channel={channel} people={info.people} placeholder={direct ? `Message ${title}` : `Message #${title}`} />
         </div>
-        {asking && agent ? <PrivateAsk key={thread ?? ''} info={info} channel={channel} thread={thread} close={() => setAsking(false)} /> : thread && <Thread key={thread} info={info} channel={channel} id={thread} wanted={wanted} />}
+        <div className={profile ? 'hidden' : 'contents'}>
+          {asking && agent ? <PrivateAsk key={thread ?? ''} info={info} channel={channel} thread={thread} close={() => setAsking(false)} /> : thread && <Thread key={thread} info={info} channel={channel} id={thread} wanted={wanted} />}
+        </div>
+        {profile && <ProfilePanel key={profile.person.actor} selection={profile} info={info} close={closeProfile} />}
       </div>
       {searching && <SearchMessages channel={channel} info={info} close={() => setSearching(false)} />}
-    </>
+    </ShowProfile.Provider>
   )
 }
 
@@ -281,16 +307,24 @@ function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: strin
   )
 }
 
+const inRoom = (room: BoardRoom, actor: string) => room.members.some((id) => id === actor || id === userOf(actor))
+
 /** Who reads a direct message, else who wrote here lately. */
 function Members({ info, room, writers }: { info: BoardInfo; room?: BoardRoom; writers: readonly string[] }) {
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const select = () => {
+    setOpen(false)
+    return button.current
+  }
   const recent = [...new Set(writers.toReversed())]
-  const shown = room ? info.people.filter((person) => room.members.includes(person.actor.replace('nexus:user:', ''))) : recent.flatMap((actor) => info.people.find((person) => person.actor === actor) ?? [])
+  const shown = room ? info.people.filter((person) => inRoom(room, person.actor)) : recent.flatMap((actor) => info.people.find((person) => person.actor === actor) ?? [])
   const label = room ? 'Members' : 'Recent writers'
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip label={label}>
         <PopoverTrigger asChild>
-          <Button size="sm" variant="ghost" icon={Users} aria-label={`${label}, ${shown.length}`} className="no-drag">
+          <Button ref={button} size="sm" variant="ghost" icon={Users} aria-label={`${label}, ${shown.length}`} className="no-drag">
             {shown.length}
           </Button>
         </PopoverTrigger>
@@ -300,10 +334,12 @@ function Members({ info, room, writers }: { info: BoardInfo; room?: BoardRoom; w
         {room && <p className="mb-3 max-w-60 text-sm text-muted-foreground">{room.synced ? 'Messages also appear in Slack.' : 'Messages stay in this Nexus conversation.'}</p>}
         <ul className="scroll-y flex max-h-64 flex-col gap-1.5">
           {shown.map((person) => (
-            <li key={person.actor} className="flex items-center gap-2">
-              <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
-              <span className="min-w-0 flex-1 truncate">{person.name}</span>
-              <span className="text-xs text-faint">{person.actor === info.me ? 'You' : `@${person.handle}`}</span>
+            <li key={person.actor}>
+              <Profile person={person} info={info} onSelect={select} className="flex w-full items-center gap-2 rounded-sm p-1 text-left hover:bg-hover">
+                <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
+                <span className="min-w-0 flex-1 truncate">{person.name}</span>
+                <span className="max-w-28 truncate text-xs text-faint">{person.actor === info.me ? 'You' : `@${person.handle}`}</span>
+              </Profile>
             </li>
           ))}
         </ul>

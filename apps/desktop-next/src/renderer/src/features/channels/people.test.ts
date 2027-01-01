@@ -9,4 +9,6 @@ it('offers a direct message to others of the organization, where there are any',
   expect(canMessage('nexus:agent:review', info, [])).toBe(false)
   expect(canMessage('nexus:user:kim', info, null)).toBe(false)
   expect(canMessage('nexus:user:kim', info, undefined)).toBe(false)
+  const guest = { ...person('kim'), actor: 'slack:user:kim' }
+  expect(canMessage(guest.actor, { ...info, people: [guest] }, [])).toBe(false)
 })

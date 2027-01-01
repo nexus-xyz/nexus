@@ -43,6 +43,7 @@ export const Message = memo(function Message({ message, info, onReply, replies =
   const { author, actor, deleted, text } = message
   const person = info.people.find((one) => one.actor === actor)
   const name = answer ? 'Nexus' : author?.name || person?.name || 'Workspace member'
+  const writer = { actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }
   const mine = !answer && actor === info.me
   const handle = (of: string) => info.people.find((one) => one.actor === of)?.handle
   const react = (emoji: string) =>
@@ -66,14 +67,14 @@ export const Message = memo(function Message({ message, info, onReply, replies =
           <LogoMarkSmall className="size-5" />
         </span>
       ) : (
-        <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="touch mt-0.5 self-start rounded-full">
+        <Profile person={writer} info={info} twin className="touch mt-0.5 self-start rounded-full">
           <PersonAvatar person={userOf(actor)} name={name} src={author?.avatar} size={28} />
         </Profile>
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           {answer ? <span className="text-sm font-semibold">{name}</span> : (
-            <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} className="min-w-0 truncate rounded-sm text-sm font-semibold hover:underline">
+            <Profile person={writer} info={info} className="min-w-0 truncate rounded-sm text-sm font-semibold hover:underline">
               {name}
             </Profile>
           )}
