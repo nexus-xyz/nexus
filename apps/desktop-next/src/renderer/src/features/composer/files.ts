@@ -291,9 +291,11 @@ export async function addFiles(draft: string, given: Iterable<File>) {
   }
 }
 
+// apply, not a spread: a spread walks the typed array through its iterator, and a 512 KiB piece took about 11 ms in
+// Electron's V8 instead of about 1.4 ms, some 2 s of a busy page for a 100 MB file.
 function base64(bytes: Uint8Array): string {
   let text = ''
-  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
+  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000) as unknown as number[])
   return btoa(text)
 }
 
