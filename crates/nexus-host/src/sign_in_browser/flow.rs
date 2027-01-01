@@ -43,7 +43,7 @@ impl Pages {
         let (left, earlier) = Left::load(run.join("sign-in-pages.json"));
         let workbench = server.api.workbench();
         for (thread, id) in earlier {
-            if let Err(error) = workbench.close_page_prompt(&thread, &id, Decision::Expired) {
+            if let Err(error) = sign_in::close_prompt(workbench, &thread, &id, Decision::Expired) {
                 eprintln!("nexus-host: close a page's prompt that a stop left open: {error}");
             }
         }
@@ -183,7 +183,7 @@ pub(crate) async fn open_for(
     pages: &Pages,
 ) -> Result<Waits, String> {
     let workbench = server.api.workbench();
-    let thread = workbench.sign_in_gate(caller, &link, program).await?;
+    let thread = sign_in::admit(workbench, caller, &link, program).await?;
     let permit = pages
         .waiting
         .clone()
@@ -199,7 +199,7 @@ pub(crate) async fn open_for(
     let summary = format!("{who} opened a page on {} in this session's browser.", link.site);
     let prompt = (thread.clone(), id.clone());
     pages.left.add(prompt.clone()).map_err(|error| error.to_string())?;
-    if let Err(error) = workbench.open_page_prompt(&thread, &id, &args, summary) {
+    if let Err(error) = sign_in::open_prompt(workbench, &thread, &id, &args, summary) {
         let _ = pages.left.remove(&prompt);
         return Err(error);
     }
@@ -219,7 +219,7 @@ pub(crate) async fn open_for(
 
 /// What leads the Linux session `leader`: a command of a session's terminal, or the person's own shell of a session.
 fn leads(server: &Server, leader: u32) -> Option<Leads> {
-    if let Some(leads) = server.api.workbench().sign_in_leads(leader) {
+    if let Some(leads) = sign_in::leads(server.api.workbench(), leader) {
         return Some(leads);
     }
     let thread = server.shells.as_ref()?.session_led_by(leader)?;
@@ -254,7 +254,7 @@ pub(crate) async fn finish(server: &Server, pages: &Pages, waits: Waits) {
         Err(Unanswered::Unavailable | Unanswered::Ended) => Decision::Expired,
     };
     let (thread, id) = &prompt;
-    if let Err(error) = server.api.workbench().close_page_prompt(thread, id, decision) {
+    if let Err(error) = sign_in::close_prompt(server.api.workbench(), thread, id, decision) {
         eprintln!("nexus-host: close a page's prompt: {error}");
     }
     if let Err(error) = pages.left.remove(&prompt) {

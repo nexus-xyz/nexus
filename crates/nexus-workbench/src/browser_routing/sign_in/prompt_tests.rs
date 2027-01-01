@@ -20,8 +20,7 @@ fn a_page_prompt_opens_and_closes_with_no_running_agent() {
     let (wb, _live) = workbench("default");
     wb.inner.live.lock().expect("the agents").clear();
 
-    wb.open_page_prompt(SESSION, "si_1", &page(), "Sign in on github.com.".into())
-        .expect("it opens");
+    open_prompt(&wb, SESSION, "si_1", &page(), "Sign in on github.com.".into()).expect("it opens");
     let prompts = wb.open_prompts(SESSION).expect("the prompts");
     let [prompt] = prompts.as_slice() else {
         panic!("one prompt: {prompts:?}");
@@ -30,8 +29,7 @@ fn a_page_prompt_opens_and_closes_with_no_running_agent() {
     assert_eq!(prompt.kind, PromptKind::Ui);
     assert_eq!(prompt.feature.as_ref().map(|feature| feature.as_str()), Some("signIn"));
 
-    wb.close_page_prompt(SESSION, "si_1", Decision::Allow)
-        .expect("it closes");
+    close_prompt(&wb, SESSION, "si_1", Decision::Allow).expect("it closes");
     assert!(wb.open_prompts(SESSION).expect("the prompts").is_empty());
     let logged = serde_json::to_string(&approvals(&wb)).expect("the log");
     assert!(logged.contains("\"tool\":\"open\""), "{logged}");

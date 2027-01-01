@@ -1,7 +1,6 @@
 //! A command on a cloud machine opens a web page, such as a CLI's sign-in, in the session's browser in the person's
 //! Nexus app. The machine's `BROWSER`, `xdg-open` and `www-browser` are nexus-host's shim, which asks the host to open
-//! the link ([`Link`]). The host finds the command that asked ([`Caller`]), and Nexus's gate decides ([`Workbench::
-//! sign_in_gate`]):
+//! the link ([`Link`]). The host finds the command that asked ([`Caller`]), and Nexus's gate decides ([`admit`]):
 //!
 //! - A command the person wrote, or their own shell, opens the page: the person asked for it.
 //! - A command an agent wrote, or one that only names its session, asks the person every time, in every mode but Plan,
@@ -10,7 +9,7 @@
 //! - No session that the host knows: nothing opens, and the shim prints the link.
 //!
 //! The work goes to an app that offers the `signIn` feature, as one `uiRequest` of the session ([`OPEN`]). It is an open
-//! prompt of the session, in its log ([`Workbench::open_page_prompt`]), so it needs no running agent, and Gateway gives
+//! prompt of the session, in its log ([`open_prompt`]), so it needs no running agent, and Gateway gives
 //! it to the person's app as it gives every prompt of a cloud session. The tab is the person's: the agent's browser
 //! tools neither read nor drive it. When the link names a loopback `redirect_uri` ([`Callback`]), the app catches the
 //! tab's request to it and answers with it ([`Caught`]), and the host sends that one request to the port on the machine.
@@ -26,6 +25,7 @@ use serde_json::json;
 
 pub use caller::{Caller, Leads};
 pub use link::{Callback, Link};
+pub use prompt::{close_prompt, open_prompt};
 
 use crate::Workbench;
 use crate::tool_policy::ask::{Answered, Asking, Card, ask_person};
@@ -76,50 +76,56 @@ pub struct Caught {
     pub content_type: Option<String>,
 }
 
-impl Workbench {
-    /// What leads the Linux session `leader`: a command of a session's shared terminal that runs now. The person's
-    /// shells are the host's, which adds them.
-    pub fn sign_in_leads(&self, leader: u32) -> Option<Leads> {
-        self.inner.terminals.led_by(leader)
-    }
+/// What leads the Linux session `leader`: a command of a session's shared terminal that runs now. The person's shells
+/// are the host's, which adds them.
+pub fn leads(workbench: &Workbench, leader: u32) -> Option<Leads> {
+    workbench.inner.terminals.led_by(leader)
+}
 
-    /// Nexus's gate for `caller`'s request to open `link`: Ok with the session to open it in, else why it does not open.
-    /// `program` names the command on the person's card. An ask waits for the person, at most
-    /// [`crate::tool_policy::ask::ASK_WAIT`].
-    pub async fn sign_in_gate(&self, caller: &Caller, link: &Link, program: Option<&str>) -> Result<String, String> {
-        let thread = match caller {
-            Caller::Person { thread } => return Ok(thread.clone()),
-            Caller::Agent { thread } => thread,
-            Caller::Unknown => return Err("Nexus could not tell which session ran this command.".into()),
-        };
-        let record = self
-            .record(thread)
-            .map_err(|_| format!("This machine has no session {thread}."))?;
-        let mode = self.effective_mode(&record).map_err(|error| error.message)?;
-        match gate(mode, Level::PersonOnly) {
-            Gate::Run => return Ok(thread.clone()),
-            Gate::Refuse(why) => return Err(why),
-            Gate::Ask => {}
-        }
-        let who = program.map_or_else(|| "A command".to_owned(), |program| format!("`{program}`"));
-        let input = json!({"url": link.url, "site": link.site.as_str(), "program": program});
-        let card = Card {
-            server: Server::Browser,
-            tool: CARD_TOOL,
-            input: &input,
-            description: format!(
-                "{who}, which the agent ran, wants to open a page on {} in this session's browser, such as a sign-in. \
-                 Allow opens it in a tab that only you use.",
-                link.site
-            ),
-            suggestions: Vec::new(),
-            asking: Asking::SignIn,
-        };
-        match ask_person(self, thread, card).await.map_err(|error| error.message)? {
-            Answered::Allowed => Ok(thread.clone()),
-            Answered::Denied => Err("The person did not open the page.".into()),
-            Answered::Ended => Err("The agent's run ended before the person answered.".into()),
-            Answered::Late => Err("The person did not answer in time.".into()),
-        }
+/// Nexus's gate for `caller`'s request to open `link`: Ok with the session to open it in, else why it does not open.
+/// `program` names the command on the person's card. An ask waits for the person, at most
+/// [`crate::tool_policy::ask::ASK_WAIT`].
+pub async fn admit(
+    workbench: &Workbench,
+    caller: &Caller,
+    link: &Link,
+    program: Option<&str>,
+) -> Result<String, String> {
+    let thread = match caller {
+        Caller::Person { thread } => return Ok(thread.clone()),
+        Caller::Agent { thread } => thread,
+        Caller::Unknown => return Err("Nexus could not tell which session ran this command.".into()),
+    };
+    let record = workbench
+        .record(thread)
+        .map_err(|_| format!("This machine has no session {thread}."))?;
+    let mode = workbench.effective_mode(&record).map_err(|error| error.message)?;
+    match gate(mode, Level::PersonOnly) {
+        Gate::Run => return Ok(thread.clone()),
+        Gate::Refuse(why) => return Err(why),
+        Gate::Ask => {}
+    }
+    let who = program.map_or_else(|| "A command".to_owned(), |program| format!("`{program}`"));
+    let input = json!({"url": link.url, "site": link.site.as_str(), "program": program});
+    let card = Card {
+        server: Server::Browser,
+        tool: CARD_TOOL,
+        input: &input,
+        description: format!(
+            "{who}, which the agent ran, wants to open a page on {} in this session's browser, such as a sign-in. \
+             Allow opens it in a tab that only you use.",
+            link.site
+        ),
+        suggestions: Vec::new(),
+        asking: Asking::SignIn,
+    };
+    match ask_person(workbench, thread, card)
+        .await
+        .map_err(|error| error.message)?
+    {
+        Answered::Allowed => Ok(thread.clone()),
+        Answered::Denied => Err("The person did not open the page.".into()),
+        Answered::Ended => Err("The agent's run ended before the person answered.".into()),
+        Answered::Late => Err("The person did not answer in time.".into()),
     }
 }
