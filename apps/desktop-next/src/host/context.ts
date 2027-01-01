@@ -4,6 +4,7 @@ import type { Documents } from './code/documents'
 import type { Engine } from './code/place'
 import type { installedLatex } from './latex/installed'
 import type { LocalService } from './local'
+import type { LocalTurns } from './localBots/turns'
 import type { Plans } from './plans'
 import type { Remote } from './remote'
 
@@ -14,6 +15,8 @@ export interface HostContext {
   local: LocalService
   /** The person's plans on cloud machines. */
   plans: Plans
+  /** The turns of the person's local bots, which run here. */
+  bots: LocalTurns
   /** Remote control of this computer from the person's other devices. */
   remote: Remote
   /** The folders of this computer, and the files that language servers have open. */

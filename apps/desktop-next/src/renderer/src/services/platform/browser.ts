@@ -169,6 +169,7 @@ export function browserPlatform(): Platform {
     'local.updateNow': () => {},
     'local.agents': async () => (FAKE ? [{ agent: 'claude', installed: true, version: '2.1.0' }] : []),
     'local.projectFolders': async () => ({}),
+    'local.botTurns': async () => null,
     'local.search': async ({ query }) => (FAKE ? (await import('./searchSample')).searchSample(query) : []),
     'local.desktopData': async () => (FAKE ? (await import('./desktopSample')).sample : NO_DATA),
     'local.history': async () => (FAKE ? (await import('./desktopSample')).conversations : []),

@@ -6,6 +6,8 @@ export type PauseReason = 'owner' | 'admin' | 'quota' | 'kill_switch' | 'owner_l
 /** What a bot may send without asking. */
 export type Trust = 'never' | 'ask_first' | 'replies' | 'trusted' | 'unknown'
 export type BotPays = 'plan' | 'credits' | 'api_key' | 'unknown'
+/** Where a new bot's turns run: Nexus's cloud, or its owner's computer. */
+export type RunsOn = 'cloud' | 'local'
 export interface Bot {
   id: string
   /** The person's own Nexus. */
@@ -21,7 +23,8 @@ export interface Bot {
   effort?: string
   fast: boolean
   pays?: BotPays
-  runsOn: 'cloud' | 'byoc' | 'unknown'
+  /** `local`: its turns run in the desktop app of its owner, on their computer. */
+  runsOn: 'cloud' | 'byoc' | 'local' | 'unknown'
   projects: string[]
   /** Who sees it: the members of its projects, or its owner only. */
   audience?: 'projects' | 'private' | 'unknown'
@@ -160,6 +163,8 @@ export interface NewBot {
   effort?: string
   fast?: boolean
   pays?: 'plan' | 'credits'
+  /** Left out: the cloud. */
+  runsOn?: RunsOn
   projects: string[]
   audience?: 'projects' | 'private'
   /** Left out: the organization's limit. */
@@ -177,6 +182,7 @@ export interface BotChange {
   effort?: string | null
   fast?: boolean
   pays?: 'plan' | 'credits'
+  runsOn?: RunsOn
 }
 /** What a bot proposes to change of itself, from what its owner told it. An absent field stays as it is. */
 export interface SetupChange {

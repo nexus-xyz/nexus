@@ -45,7 +45,7 @@ export function BotModel({ bot, unpaid, onPick, words }: { bot: Runs; /** Nobody
         model={bot.model}
         effort={bot.effort}
         mode={undefined}
-        provider={unpaid ? undefined : pays?.payer === 'plan' ? `subscription:${agentOf(bot.agent)}:own` : 'nexus'}
+        provider={unpaid ? undefined : pays?.payer === 'plan' || bot.runsOn === 'local' ? `subscription:${agentOf(bot.agent)}:own` : 'nexus'}
         fast={bot.fast || undefined}
         choices={offered}
         main={false}

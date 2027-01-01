@@ -18,6 +18,7 @@ import { AddMenu, KIND_ICONS } from '../KindMenu'
 import { TriggerForm } from '../TriggerForm'
 import { canChange } from '../rules/bots'
 import { type AddKind, capOf, draftOf, groupsOf, type Known, MISSED_RUNS, neverLine, nextOf, reposOf, requestOf, titleOf, type TriggerDraft, writesOf, zoneOf } from '../rules/triggers'
+import { RunsOnPicker } from '../RunsOnPicker'
 import { BotModel, BotPays } from './BotChips'
 import { EditBot } from './EditBot'
 import { changeBot, usePays } from './pay'
@@ -28,6 +29,7 @@ export function Overview({ bot }: { bot: Bot }) {
   const admin = useAdmin()
   const mine = canChange(bot, admin)
   const pays = usePays(bot)
+  const local = bot.runsOn === 'local'
   const query = useQuery(triggersQuery(bot.id))
   const triggers = query.data
   const known = useKnown(bot.projects, triggers ?? [])
@@ -63,19 +65,21 @@ export function Overview({ bot }: { bot: Bot }) {
             </p>
           )}
         </Part>
-        {pays && (
+        {(pays || local) && (
           <Part title="Model and billing">
             {mine ? (
               <div className="-ml-2 flex flex-wrap items-center gap-1">
-                <BotModel bot={bot} onPick={(change) => void changeBot(bot, change, pays.budget)} />
-                <BotPays bot={bot} title="Billing" onPick={(payer) => void changeBot(bot, { pays: payer }, pays.budget)} />
+                <BotModel bot={bot} onPick={(change) => void changeBot(bot, change, pays?.budget)} />
+                <BotPays bot={bot} title="Billing" onPick={(payer) => void changeBot(bot, { pays: payer }, pays?.budget)} />
+                {!bot.nexus && <RunsOnPicker owner={bot.owner} value={local ? 'local' : 'cloud'} onChange={(runsOn) => void changeBot(bot, { runsOn }, pays?.budget)} />}
               </div>
             ) : (
               <div className="text-sm text-secondary">
                 <p>{[bot.model ? modelName(bot.model) : 'Auto', effortWord(undefined, bot.effort), bot.fast && 'Fast mode'].filter(Boolean).join(' · ')}</p>
-                <p>Billed to: {pays.payer === 'plan' ? pays.plan : pays.budget}</p>
+                {pays && <p>Billed to: {pays.payer === 'plan' ? pays.plan : pays.budget}</p>}
               </div>
             )}
+            {local && <p className="text-sm text-muted-foreground">Runs on its owner’s computer while Nexus is open there. Messages wait until then.</p>}
             <p className="text-sm text-muted-foreground">Runs at most {capOf(bot)} times an hour.</p>
           </Part>
         )}

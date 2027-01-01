@@ -168,7 +168,7 @@ export class BotRuns {
 }
 
 /** What the server knows this computer by. It says nothing about it, and stays over a sign-out. */
-function computerId(): string {
+export function computerId(): string {
   const file = join(configDir(), 'computer-id')
   try {
     const known = readFileSync(file, 'utf8').trim()
