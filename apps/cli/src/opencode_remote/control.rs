@@ -283,6 +283,7 @@ impl Control {
                     .await?;
                 Ok(())
             }
+            Action::ContinueAtReset { .. } => Err(notices::NO_LIMIT_STOP.into()),
             // OpenCode switches the model for the session's next provider turn.
             Action::Model { model } => {
                 let reference = model_ref(&model)?;

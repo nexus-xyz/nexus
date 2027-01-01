@@ -8675,6 +8675,11 @@ impl Workbench {
                         }
                         _ => (None, false),
                     };
+                    // Saved before the turn's end is logged: session sync seals the stop with that event, for the
+                    // phone's limit row (`PrivateThread::limited`).
+                    if limited.is_some() {
+                        self.change(thread_id, |record| record.summary.limited = limited)?;
+                    }
                     for row in held {
                         self.append_from(thread_id, live, row)?;
                     }

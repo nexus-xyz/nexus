@@ -428,6 +428,7 @@ impl Client {
                 self.lock().model = Some(model);
                 Ok(())
             }
+            Action::ContinueAtReset { .. } => Err(notices::NO_LIMIT_STOP.into()),
             // As the desktop's Stop: the turn ends, and Codex keeps the conversation. Nothing to stop is no error.
             Action::Stop => {
                 self.emit(WbEvent::notice(notices::STOPPED));

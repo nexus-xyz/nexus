@@ -33,6 +33,7 @@ pub(super) fn event_object(header: &crate::session_sync::PrivateThread, event: c
             title: header.title.clone(),
             project_name: header.project_name.clone(),
             project_path: header.project_path.clone(),
+            limited: header.limited,
         },
         event_json: event.body,
     };

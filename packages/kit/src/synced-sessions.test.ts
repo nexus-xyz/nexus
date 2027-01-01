@@ -6,7 +6,7 @@ import type { E2eDevice, ThreadKey } from "./api";
 import { confirmDeviceApprover, memoryDeviceTrust, type DeviceTrustStore } from "./device-trust";
 import { approvalMessage, b64u, fromB64u, generateDeviceKey, importHolderSecret, lockContentKey, lockTeamKey, openEvent, sign, teamThreadKeyMessage, threadKeyMessage } from "./e2e";
 import { FIXTURE, fixtureDevice, fixtureDeviceKey, fixtureKeyCopy, lockFixtureKey, sealFixtureEvent } from "./synced-fixture";
-import { gatewayTeamKeys, openSyncedEvent, readPlaintext, sealedBytes, SyncedKeyError, ThreadKeys, type PrivateThread } from "./synced-sessions";
+import { gatewayTeamKeys, openSyncedEvent, readLinkEvent, readPlaintext, sealedBytes, SyncedKeyError, ThreadKeys, type PrivateThread } from "./synced-sessions";
 import { syncedTimeline } from "./synced-timeline";
 import { rememberTeamTrust, type TeamTrustMemory, type TeamTrustStore } from "./team-trust";
 
@@ -318,5 +318,17 @@ describe("synced sessions: a teammate's thread through the team key (ADR 0011)",
   it("waits for the key when the team copy's signer is not the thread's person's", async () => {
     const event = await sealFixtureEvent(FIXTURE.threadId, 0, 1_700_000_000_000, THREAD, { kind: "user", text: "forged" });
     expect((await openSyncedEvent(await teammate(await generateDeviceKey()), event)).state).toBe("no-key");
+  });
+});
+
+describe("synced sessions: the limit stop sealed with each event", () => {
+  const event = (limited: unknown) => readLinkEvent({ seq: 4, at: 1, thread: { local_id: "t", title: "", project_name: "", project_path: "", limited }, event_json: JSON.stringify({ kind: "notice", text: "x" }) });
+  const thread = (opened: ReturnType<typeof event>) => (opened.state === "open" ? opened.thread : undefined);
+
+  it("reads the runner's LimitStop, and nothing else as one", () => {
+    expect(thread(event({ resetsAt: 1_800_000_000_000, scheduled: true }))?.limited).toEqual({ resetsAt: 1_800_000_000_000, scheduled: true, credits: false });
+    expect(thread(event({ scheduled: false, credits: true }))?.limited).toEqual({ resetsAt: null, scheduled: false, credits: true });
+    expect(thread(event(null))).not.toHaveProperty("limited");
+    expect(thread(event({ resetsAt: 5 }))).not.toHaveProperty("limited");
   });
 });

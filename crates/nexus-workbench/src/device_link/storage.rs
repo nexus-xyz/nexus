@@ -81,11 +81,11 @@ impl Store {
         after: i64,
         limit: usize,
     ) -> std::result::Result<(PrivateThread, Vec<RawEvent>), FailureKind> {
-        let (title, name, path): (String, String, String) = db(self.db.query_row(
-            "select t.title, coalesce(p.name, ''), coalesce(p.path, '')
+        let (title, name, path, limited): (String, String, String, Option<String>) = db(self.db.query_row(
+            "select t.title, coalesce(p.name, ''), coalesce(p.path, ''), t.limit_stop
              from known_threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
             params![target.local, target.identity.scope],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ))?;
         let mut statement = db(self.db.prepare(too_large::EVENTS_SQL))?;
         let rows = db(statement.query_map(
@@ -110,6 +110,7 @@ impl Store {
             title,
             project_name: name,
             project_path: path,
+            limited: crate::session_sync::limit_stop_of(limited),
         };
         let events = events
             .into_iter()

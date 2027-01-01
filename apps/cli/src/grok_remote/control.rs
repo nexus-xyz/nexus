@@ -350,6 +350,7 @@ impl Control {
                 self.emit(WbEvent::notice(notices::model_notice(&model)));
                 Ok(())
             }
+            Action::ContinueAtReset { .. } => Err(notices::NO_LIMIT_STOP.into()),
         }
     }
 

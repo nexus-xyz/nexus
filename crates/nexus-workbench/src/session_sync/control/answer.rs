@@ -9,6 +9,19 @@ use crate::event::{Decision, PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
 pub const SENT: &str = "Your phone sent a message.";
 pub const STOPPED: &str = "Your phone stopped the turn.";
 
+/// Why a runner refuses "Continue at reset": the session has no stop to continue from. A CLI run never has one.
+pub const NO_LIMIT_STOP: &str = "This session is not waiting for a plan's usage limit to reset.";
+
+/// The notice for a phone's "Continue at reset" (`on`) or "Don't continue at reset". It also carries the changed stop
+/// to the phone: session sync seals the stop with each event (`PrivateThread::limited`).
+pub fn continue_at_reset_notice(on: bool) -> &'static str {
+    if on {
+        "Your phone set this session to continue when the plan's limit resets."
+    } else {
+        "Your phone turned off continuing when the plan's limit resets."
+    }
+}
+
 /// The notice for a phone's model change. The model's id is a setting, not content, so it is named, cut as a tool's
 /// name is.
 pub fn model_notice(model: &str) -> String {

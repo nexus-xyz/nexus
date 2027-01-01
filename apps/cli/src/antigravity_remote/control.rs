@@ -401,6 +401,7 @@ impl Control {
             Action::Send { text } => self.send(&text),
             Action::Stop => self.stop(),
             Action::Model { .. } => Err(NO_MODEL.into()),
+            Action::ContinueAtReset { .. } => Err(notices::NO_LIMIT_STOP.into()),
             Action::Approve {
                 request_id, decision, ..
             } => self.approve(&request_id, decision),
