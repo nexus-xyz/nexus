@@ -1,14 +1,14 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import type { BoardInfo, BoardMessage } from '@shared/rest/board'
 import { scopeKey } from '@/models/account'
 import { useRoute } from '@/models/navigation'
+import { dropAbout } from '@/models/notices'
 import { debouncedWriter, readJson } from '@/services/persist'
 import { call, platform } from '@/services/platform'
 import { queryClient, readAgain } from '@/services/query'
 import { useMarks } from './access'
 import { remember, useMuted } from './activity'
 import { heard, markRead, type Marks, ringing } from './unread'
-import { readable } from './text'
+import { ring } from './notifications'
 
 export { useBoard, useMarks } from './access'
 
@@ -64,23 +64,10 @@ export function clearUnread(channel?: string) {
   const marks = useMarks.getState()
   const paths = channel ? [channel] : marks.paths
   if (marks.paths.length && (!channel || marks.paths.includes(channel))) useMarks.setState(markRead(marks, channel))
-  if (platform().has.desktop) for (const path of paths) void call('app.desktop.readChannel', { channel: path })
-}
-
-/** A direct message or a mention, told to the person. The app's main process tells it once, and not of what a window shows. */
-function ring(message: BoardMessage) {
-  if (!platform().has.desktop) return
-  const people = queryClient.getQueryData<BoardInfo | null>(['board', 'open'])?.people ?? []
-  const who = (actor: string) => people.find((one) => one.actor === actor)
-  const name = message.author?.name || who(message.actor)?.name || 'Workspace member'
-  const { channel } = message
-  void call('app.desktop.tellMessage', {
-    id: message.id,
-    channel,
-    thread: message.re ?? undefined,
-    title: channel.startsWith('dm/') ? name : `${name} in #${channel}`,
-    body: readable(message.text, (actor) => who(actor)?.handle) || 'Sent a file',
-  })
+  for (const path of paths) {
+    dropAbout(`channel:${path}`)
+    if (platform().has.desktop) void call('app.desktop.readChannel', { channel: path })
+  }
 }
 export const left = () => void (onScreen = undefined)
 

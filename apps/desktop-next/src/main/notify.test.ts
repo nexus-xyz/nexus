@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OpenRequest } from '@shared/contract'
 
-const made: { title: string; closed: boolean }[] = []
-const front: string[] = []
+const made: { title: string; closed: boolean; silent: boolean; click(): void }[] = []
+const front: OpenRequest[] = []
+const ask = vi.fn()
+let pausedUntil: number | null
 let windows: { isVisible(): boolean; isMinimized(): boolean; isFocused(): boolean; webContents: { getURL(): string } }[] = []
 let who: string | null = 'ana'
 let hear: (news: unknown) => void = () => {}
@@ -12,23 +15,28 @@ vi.mock('electron', () => ({
   nativeImage: {},
   Notification: class {
     static isSupported = () => true
-    entry: { title: string; closed: boolean }
-    constructor({ title }: { title: string }) {
-      this.entry = { title, closed: false }
+    entry: (typeof made)[number]
+    listeners: Record<string, () => void> = {}
+    constructor({ title, silent }: { title: string; silent: boolean }) {
+      this.entry = { title, closed: false, silent, click: () => this.listeners.click?.() }
     }
-    on() {}
+    on(name: string, run: () => void) {
+      this.listeners[name] = run
+    }
     show() {
       made.push(this.entry)
+      this.listeners.show?.()
     }
     close() {
       this.entry.closed = true
+      this.listeners.close?.()
     }
   },
 }))
 vi.mock('./news', () => ({ onNews: (heard: typeof hear) => (hear = heard), person: () => who, sessions: () => [ended] }))
 vi.mock('./host', () => ({ tell() {} }))
-vi.mock('./prefs', () => ({ prefs: () => ({ notify: { sessions: true, servers: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] } }), setPrefs() {} }))
-vi.mock('./windows', () => ({ appWindows: () => windows, ask() {}, lookingAt: () => false, tellFront: (said: { title: string }) => front.push(said.title) }))
+vi.mock('./prefs', () => ({ prefs: () => ({ notify: { sessions: true, servers: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil, muted: [] } }), setPrefs() {} }))
+vi.mock('./windows', () => ({ appWindows: () => windows, ask, lookingAt: () => false, tellFront: (said: OpenRequest) => front.push(said) }))
 
 const ended = { id: 's9', title: 'Bread', server: 'local', project: null, busy: false, waiting: 0, prompts: [], settling: false, child: false, archived: false }
 const { dropNotices, startNotify, tellMessage, tellOfAsk, tellPull } = await import('./notify')
@@ -38,6 +46,9 @@ startNotify()
 const window = (route: string, visible = true) => ({ isVisible: () => visible, isMinimized: () => false, isFocused: () => true, webContents: { getURL: () => `app://nexus/index.html#${route}` } })
 
 beforeEach(() => {
+  dropNotices()
+  ask.mockClear()
+  pausedUntil = null
   made.length = front.length = 0
   windows = []
   who = 'ana'
@@ -60,14 +71,29 @@ describe('notifications', () => {
     expect([made.length, front.length]).toEqual([1, 2])
   })
 
-  it('tells a message once, and not while a window shows its channel', () => {
+  it('pairs one silent native banner with one app sound, even when two windows hear the message', () => {
     const one = { id: 'm1', channel: 'dm/a-b', title: 'Ana', body: 'hi' }
     tellMessage(one)
     tellMessage(one)
-    expect(made.length).toBe(1)
+    expect(made).toMatchObject([{ silent: true }])
+    expect(front).toEqual([{ kind: 'message' }])
+    made[0]!.click()
+    expect(ask).toHaveBeenCalledWith({ kind: 'path', path: '/channel/dm%2Fa-b?message=m1' })
     windows = [window(`/channel/${encodeURIComponent('dm/a-b')}`)]
     tellMessage({ ...one, id: 'm2' })
-    expect([made.length, front.length]).toEqual([1, 0])
+    expect([made.length, front.length]).toEqual([1, 1])
+  })
+
+  it('shows a single in-app preview for a reply in another thread, unless paused', () => {
+    windows = [window('/channel/general?thread=here'), window('/channel/general?thread=away', false)]
+    const reply = { id: 'm1', channel: 'general', thread: 'away', title: 'Ana in #general', body: 'hi' }
+    tellMessage(reply)
+    tellMessage(reply)
+    tellMessage({ ...reply, id: 'm2', thread: 'here' })
+    pausedUntil = Date.now() + 60_000
+    tellMessage({ ...reply, id: 'm3' })
+    expect(front).toEqual([{ kind: 'message', popup: reply }])
+    expect(made).toEqual([])
   })
 
   it('takes away what it told the person before, and tells nothing of theirs a moment later', () => {

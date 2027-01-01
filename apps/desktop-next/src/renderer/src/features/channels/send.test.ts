@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const disk = new Map<string, string>()
+const cue = vi.hoisted(() => vi.fn())
+vi.mock('@/models/cue', () => ({ cue }))
 const board = vi.hoisted(() => ({ posts: [] as { key: string; text: string }[], answer: [] as { ok(): void; no(error: Error): void }[] }))
 vi.stubGlobal('localStorage', { get length() { return disk.size }, key: (n: number) => [...disk.keys()][n] ?? null, getItem: (k: string) => disk.get(k) ?? null, setItem: (k: string, v: string) => void disk.set(k, v), removeItem: (k: string) => void disk.delete(k) })
 vi.mock('@/services/platform', () => ({
@@ -23,7 +25,25 @@ async function open(user: string, late = false) {
   await new Promise((go) => setTimeout(go))
   return { send, signIn, shown: () => pendingIn(usePosts.getState(), 'dm/ana-bob') }
 }
-beforeEach(() => (disk.clear(), Object.assign(board, { posts: [], answer: [] })))
+beforeEach(() => (disk.clear(), cue.mockClear(), Object.assign(board, { posts: [], answer: [] })))
+
+it('plays a tap only once the board accepts a send, including a manual retry', async () => {
+  const { send, shown } = await open('ana')
+  const reply = send('general', 'yes', 'root')
+  expect(cue).not.toHaveBeenCalled()
+  board.answer[0]!.ok()
+  await reply
+  expect(cue.mock.calls).toEqual([['send']])
+  const failed = send('dm/ana-bob', 'hello')
+  board.answer[1]!.no(new Error('Offline'))
+  await failed
+  expect(cue).toHaveBeenCalledTimes(1)
+  const { post } = await import('./send')
+  const retry = post(shown()[0]!)
+  board.answer[2]!.ok()
+  await retry
+  expect(cue.mock.calls).toEqual([['send'], ['send']])
+})
 
 it('a post that fails after another person signed in is not shown to them', async () => {
   const { send, signIn, shown } = await open('ana')
@@ -50,4 +70,5 @@ it.each([false, true])('a post on its way when the app quits goes again with the
   expect(board.posts[2]!.key).toBe(board.posts[1]!.key)
   board.answer[2]!.ok()
   await vi.waitFor(() => expect(next.shown()).toHaveLength(1))
+  expect(cue).not.toHaveBeenCalled()
 })

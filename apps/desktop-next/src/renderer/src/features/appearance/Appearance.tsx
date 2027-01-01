@@ -71,7 +71,7 @@ export function Appearance() {
         <Row label="Reduce motion" anchor="motion" hint={systemReduces?.matches ? 'Also turned on in your system settings.' : undefined}>
           <Switch label="Reduce motion" checked={reduceMotion} onCheckedChange={setReduceMotion} />
         </Row>
-        <Row label="Sounds" anchor="sounds" hint={reduced ? 'Off while motion is reduced.' : 'When you send a message and when an answer is ready.'}>
+        <Row label="Sounds" anchor="sounds" hint={reduced ? 'Off while motion is reduced.' : 'When you send, get an answer, or receive a DM or mention.'}>
           <Switch label="Sounds" disabled={reduced} checked={sounds && !reduced} onCheckedChange={setSounds} />
         </Row>
         {account && (

@@ -14,14 +14,22 @@ export function inView(session: string) {
   return () => void shown.splice(shown.indexOf(session), 1)
 }
 
-/**
- * A soft sound, only while the app is in front, never for a `session` that is not on the screen, and never on a computer
- * whose own sounds are off or that asks for less motion: a calmer app.
- */
+export function soundsOn() {
+  const { sounds, reduceMotion } = useSettings.getState()
+  return sounds && !reduceMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+let lastMessage = -Infinity
+
+/** Only an incoming message can sound in the background. A burst updates the popup but rings once. */
 export function cue(kind: Cue, session?: string) {
   if (session && !shown.includes(session)) return
-  const { sounds, reduceMotion } = useSettings.getState()
-  if (!sounds || reduceMotion || !inFront() || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  if ((kind !== 'message' && !inFront()) || !soundsOn()) return
+  if (kind === 'message') {
+    const now = performance.now()
+    if (now - lastMessage < 1_000) return
+    lastMessage = now
+  }
   void call('app.cue', { cue: kind })
     .then(async (played) => played || (await import('@/services/cue')).playCue(kind))
     .catch(() => {})

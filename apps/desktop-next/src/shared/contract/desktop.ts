@@ -72,12 +72,22 @@ export interface DesktopState {
   updatesByHand: boolean
 }
 
+export interface MessageNotice {
+  id: string
+  channel: string
+  thread?: string
+  title: string
+  body: string
+}
+
 /** What main asks a window to do: a notification, a tray row or a link brought the person here. */
 export type OpenRequest =
   | { kind: 'path'; path: string }
   /** The id of a command (models/registry). */
   | { kind: 'command'; command: string }
   | { kind: 'link'; link: NexusLink }
+  /** One window plays the sound. With a native banner there is no popup to draw. */
+  | { kind: 'message'; popup?: MessageNotice }
   | { kind: 'notice'; title: string; description?: string; /** Where its Open button goes. */ path?: string }
 
 export interface DesktopApi {
@@ -110,7 +120,7 @@ export interface DesktopApi {
   'app.desktop.tellPull': { params: { session: string; title: string; body: string; path: string }; result: void }
   'app.desktop.tryNotification': { params: void; result: { shown: boolean } }
   /** A message of Channels that is addressed to the person. Each `id` is told once, whichever window says it. */
-  'app.desktop.tellMessage': { params: { id: string; channel: string; thread?: string; title: string; body: string }; result: void }
+  'app.desktop.tellMessage': { params: MessageNotice; result: void }
   /** The person opened this channel: what told of it goes away. */
   'app.desktop.readChannel': { params: { channel: string }; result: void }
 }

@@ -29,10 +29,10 @@ export async function setTabNotices(on: boolean): Promise<TabNotices> {
 }
 
 /** Shows one. A newer one about the same thing takes its place. */
-export function showTabNotice(about: string, title: string, body: string, open: () => void) {
+export function showTabNotice(about: string, title: string, body: string, open: () => void, silent = false) {
   if (tabNotices() !== 'on' || !document.hidden) return
   try {
-    const shown = new Notification(title, { body, tag: `nexus-session-${about}` })
+    const shown = new Notification(title, { body, tag: `nexus-session-${about}`, silent })
     shown.onclick = () => {
       window.focus()
       shown.close()

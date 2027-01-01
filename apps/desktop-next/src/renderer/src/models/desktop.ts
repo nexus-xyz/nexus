@@ -1,6 +1,7 @@
 import type { DesktopState, OpenRequest, PrefsChange } from '@shared/contract'
 import type { NexusLink } from '@shared/links'
 import { call, on, platform } from '@/services/platform'
+import { announceMessage } from './messageNotice'
 import { routeOf, showRoute, useNavigation } from './navigation'
 import { failed, notify } from './notices'
 import { commands } from './registry'
@@ -33,6 +34,7 @@ let openLink: LinkOpener = () => {}
 export const onLink = (opener: LinkOpener) => void (openLink = opener)
 
 export function doRequest(request: OpenRequest) {
+  if (request.kind === 'message') return announceMessage(request.popup)
   if (request.kind === 'notice') {
     const { title, description, path } = request
     return notify(title, { description, action: path ? { label: 'Open', run: () => open(path) } : undefined })

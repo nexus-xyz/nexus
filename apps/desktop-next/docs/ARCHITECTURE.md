@@ -160,6 +160,17 @@ Changing a sent message and "Ask again" are one such message too, with the cut b
 - One overlay at a time (`models/overlay.ts`). Menus and popovers take care of themselves, on Radix.
 - `app/keymap.ts` listens once for the window. A command whose `when()` is false lets the key through.
 
+### Channels notifications
+
+Each window follows the same feed of messages. Channels selects recent direct messages and mentions after it checks mutes.
+On desktop, the main process checks the active conversation and handles each message ID once across windows.
+It sends one window the popup or asks it to play the sound when the system shows a banner.
+In a browser, a hidden tab uses system notifications only if the person enabled them.
+Open takes the person to the message, including its thread.
+
+The board confirms a send before the app plays the tap. Automatic retries stay silent.
+Settings → Appearance → Sounds controls both sounds. Reduce motion silences them.
+
 ## 6. Look
 
 - `ui/tokens.css` is the only place for colours and sizes. A colour is one `light-dark()` value, so any part of the page can show either theme.
