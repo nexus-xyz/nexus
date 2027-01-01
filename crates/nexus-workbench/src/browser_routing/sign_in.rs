@@ -9,13 +9,15 @@
 //!   never kept, like a purchase's.
 //! - No session that the host knows: nothing opens, and the shim prints the link.
 //!
-//! The work goes to an app that offers the `signIn` feature, as `uiRequest`s of the session ([`OPEN`], [`CALLBACK`],
-//! [`RESULT`]). The tab is the person's: the agent's browser tools neither read nor drive it. When the link names a
-//! loopback `redirect_uri` ([`Callback`]), the app catches the tab's request to it, and the host sends that one request
-//! to the port on the machine, then tells the app how it went.
+//! The work goes to an app that offers the `signIn` feature, as one `uiRequest` of the session ([`OPEN`]). It is an open
+//! prompt of the session, in its log ([`Workbench::open_page_prompt`]), so it needs no running agent, and Gateway gives
+//! it to the person's app as it gives every prompt of a cloud session. The tab is the person's: the agent's browser
+//! tools neither read nor drive it. When the link names a loopback `redirect_uri` ([`Callback`]), the app catches the
+//! tab's request to it and answers with it ([`Caught`]), and the host sends that one request to the port on the machine.
 
 pub mod caller;
 pub mod link;
+mod prompt;
 
 use std::time::Duration;
 
@@ -29,14 +31,10 @@ use crate::Workbench;
 use crate::tool_policy::ask::{Answered, Asking, Card, ask_person};
 use crate::tool_policy::{Gate, Level, Server, gate};
 
-/// The command that opens the person's tab: [`Open`] in, `{}` out once the tab shows.
+/// The command that opens the person's tab: [`Open`] in, [`Opened`] out. With no callback, the app answers once the
+/// tab shows. With one, it answers when the tab reaches it, and fails the request when the person closes the tab first.
 pub const OPEN: &str = "open";
-/// The command that waits for the tab's request to the [`Callback`]: `{ "id" }` in, [`Caught`] out. The app fails it
-/// when the tab closes first.
-pub const CALLBACK: &str = "callback";
-/// The command that tells the tab how the callback went: [`Finished`] in, `{}` out.
-pub const RESULT: &str = "result";
-/// How long the app may take to show the tab.
+/// How long a link with no callback waits for an app to show it.
 pub const OPEN_WAIT: Duration = Duration::from_secs(60);
 /// How long a sign-in may take in the tab, from its opening to its callback.
 pub const CALLBACK_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -47,15 +45,23 @@ pub const CARD_TOOL: &str = "browser_sign_in";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Open {
-    /// Names this sign-in in the later commands.
-    pub id: String,
     pub url: String,
     /// The site, as the person reads it.
     pub site: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback: Option<Callback>,
 }
 
-/// [`CALLBACK`]'s answer: the tab's request to the callback, as the browser made it.
+/// [`OPEN`]'s answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    /// The tab's request to the callback. None when the link has no callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caught: Option<Caught>,
+}
+
+/// The tab's request to the callback, as the browser made it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Caught {
@@ -68,21 +74,6 @@ pub struct Caught {
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
-}
-
-/// [`RESULT`]'s arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Finished {
-    pub id: String,
-    /// The HTTP status the command's server answered. None: it did not answer.
-    pub status: Option<u16>,
-    /// Where the command's server sent the browser next, when that leaves the machine.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location: Option<String>,
-    /// Why the callback did not reach the command.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 impl Workbench {

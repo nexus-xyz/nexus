@@ -1,5 +1,5 @@
 //! `nexus-host open-url <link>`: the browser shim's own command. It asks the host to open the link, and prints the link
-//! when the host does not. Its exit codes are xdg-open's: 0 opened, 1 a usage error, 4 not opened.
+//! in any case: the app may not be open. Its exit codes are xdg-open's: 0 opened, 1 a usage error, 4 not opened.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use super::{Answer, socket};
 use crate::files::Paths;
 
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
-/// Longer than the host's own waits: the person's answer, then the app's tab.
+/// Longer than the host's own wait: the person's answer when an agent's command asks.
 const ANSWER_WAIT: Duration = Duration::from_secs(12 * 60);
 
 /// Runs the command with its arguments (after `open-url`): its exit code.
@@ -27,7 +27,10 @@ pub async fn command(paths: &Paths, args: &[String]) -> i32 {
         }
     };
     match ask(paths, url).await {
-        Ok(Answer { opened: true, .. }) => 0,
+        Ok(Answer { opened: true, .. }) => {
+            eprintln!("Nexus opens this page in the session's browser. If it does not show, open this link:\n  {url}");
+            0
+        }
         Ok(Answer { message, .. }) => not_opened(url, message.as_deref()),
         Err(error) => not_opened(
             url,

@@ -5,11 +5,12 @@
 //!   `x-www-browser` and `sensible-browser` where the machine has none of its own. `BROWSER` names it.
 //! - The shim runs `nexus-host open-url <link>` ([`open_url`]), which asks the host over `run/browser.sock`, a 0600
 //!   socket: one JSON line, `{"url"}`, and one back, `{"opened", "message"?}`.
-//! - The host finds the command that asked from the socket's peer, and Nexus's gate decides. An app that offers
-//!   `signIn` opens the tab. With none, or when the page does not open, the shim prints the link: what a command on a
-//!   machine without a browser does anyway.
-//! - When the link names a loopback `redirect_uri`, the host waits for the tab's request to it, sends it to the port on
-//!   this machine ([`replay`]) and tells the app how it went.
+//! - The host finds the command that asked from the socket's peer, and Nexus's gate decides. Then it opens a prompt of
+//!   the session for an app that offers `signIn`, and answers the shim at once, as a desktop's opener returns before
+//!   the page shows. The shim prints the link in any case: when no app opens it, the person opens it themselves.
+//! - When the link names a loopback `redirect_uri`, the app answers with the tab's request to it, and the host sends that
+//!   request to the port on this machine ([`replay`]). The prompt then closes ([`left`] keeps it from staying open across
+//!   a stop of the host).
 
 /// The file in the host's folder that says the shim is installed: an agent's `BROWSER` names it then.
 pub const MARKER: &str = "browser-shim";
@@ -18,6 +19,8 @@ pub const SHIM: &str = "nexus-browser";
 
 #[cfg(unix)]
 pub(crate) mod flow;
+#[cfg(unix)]
+mod left;
 #[cfg(unix)]
 mod open_url;
 #[cfg(unix)]

@@ -1,38 +1,61 @@
-//! The host's side of the shim's socket: who asked, Nexus's gate, the app's tab, and the callback.
+//! The host's side of the shim's socket: who asked, Nexus's gate, the session's prompt for the app, and the callback.
 
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use nexus_protocol::hello::Feature;
 use nexus_protocol::session::UiRequest;
 use nexus_workbench::browser_routing::sign_in::{
-    self, CALLBACK, CALLBACK_WAIT, Caller, Caught, Finished, Leads, Link, OPEN, OPEN_WAIT, Open, RESULT, caller,
+    self, CALLBACK_WAIT, Caller, Leads, Link, OPEN, OPEN_WAIT, Open, Opened, caller,
 };
-use serde::Serialize;
-use serde_json::{Value, json};
+use nexus_workbench::event::Decision;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::left::{Left, Prompt};
 use super::{Answer, replay, socket};
 use crate::files::Paths;
 use crate::server::Server;
 use crate::v2::ui::Unanswered;
 
 /// How long the shim has to send its line.
-const READ_WAIT: Duration = Duration::from_secs(2);
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// The longest line the shim sends: a link and its field.
 const MAX_LINE: u64 = sign_in::link::MAX_LINK as u64 + 64;
 /// How many shims the host serves at once.
 const MAX_CONNECTIONS: usize = 8;
-/// How many sign-ins wait for their callback at once.
+/// How many pages wait for the app at once.
 const MAX_WAITING: usize = 4;
-/// How long the app may take to show how the callback went.
-const RESULT_WAIT: Duration = Duration::from_secs(30);
-const NO_APP: &str = "No Nexus app that opens pages for this machine is connected. Open Nexus Desktop and try again.";
+
+/// What the open pages share.
+pub(crate) struct Pages {
+    waiting: Arc<Semaphore>,
+    left: Left,
+}
+
+impl Pages {
+    /// The pages of this run, noted in folder `run`. It closes the prompts that an earlier run left open.
+    pub(crate) fn start(run: &std::path::Path, server: &Server) -> Self {
+        let (left, earlier) = Left::load(run.join("sign-in-pages.json"));
+        let workbench = server.api.workbench();
+        for (thread, id) in earlier {
+            if let Err(error) = workbench.close_page_prompt(&thread, &id, Decision::Expired) {
+                eprintln!("nexus-host: close a page's prompt that a stop left open: {error}");
+            }
+        }
+        if let Err(error) = left.forget() {
+            eprintln!("nexus-host: note the open pages: {error}");
+        }
+        Self {
+            waiting: Arc::new(Semaphore::new(MAX_WAITING)),
+            left,
+        }
+    }
+}
 
 /// The socket's listener, while the host runs.
 pub(crate) struct Opener {
@@ -55,18 +78,18 @@ impl Opener {
             let _ = std::fs::remove_file(&socket);
             return Err(error);
         }
+        let pages = Arc::new(Pages::start(&paths.run(), &server));
         let task = nexus_task::spawn(async move {
             let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-            let waiting = Arc::new(Semaphore::new(MAX_WAITING));
             let mut connections = JoinSet::new();
             while let Ok(permit) = capacity.clone().acquire_owned().await {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
                 while connections.try_join_next().is_some() {}
-                let (server, waiting) = (server.clone(), waiting.clone());
+                let (server, pages) = (server.clone(), pages.clone());
                 connections.spawn(async move {
-                    if let Err(error) = serve(stream, &server, waiting, permit).await {
+                    if let Err(error) = serve(stream, &server, &pages, permit).await {
                         eprintln!("nexus-host: a request to open a page: {error}");
                     }
                 });
@@ -83,13 +106,9 @@ impl Drop for Opener {
     }
 }
 
-/// One shim's request: it gets its answer once the tab shows, and the callback goes on without it.
-async fn serve(
-    stream: UnixStream,
-    server: &Server,
-    waiting: Arc<Semaphore>,
-    connection: OwnedSemaphorePermit,
-) -> io::Result<()> {
+/// One shim's request: it gets its answer once the prompt is open, as a browser's opener returns at once. The page and
+/// its callback go on without it.
+async fn serve(stream: UnixStream, server: &Server, pages: &Pages, connection: OwnedSemaphorePermit) -> io::Result<()> {
     let pid = stream.peer_cred()?.pid().and_then(|pid| u32::try_from(pid).ok());
     let (read, mut write) = stream.into_split();
     let mut line = String::new();
@@ -99,7 +118,7 @@ async fn serve(
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
     let opened = match serde_json::from_str::<Value>(&line) {
         Ok(asked) => match asked["url"].as_str() {
-            Some(url) => open(server, pid, url, &waiting).await,
+            Some(url) => open(server, pid, url, pages).await,
             None => Err("Say which link to open.".to_owned()),
         },
         Err(_) => Err("Say which link to open.".to_owned()),
@@ -119,22 +138,28 @@ async fn serve(
     write.write_all(text.as_bytes()).await?;
     write.shutdown().await?;
     drop(connection);
-    if let Ok(Some(waits)) = opened {
-        relay(server, waits).await;
+    if let Ok(waits) = opened {
+        finish(server, pages, waits).await;
     }
     Ok(())
 }
 
-/// A sign-in that waits for its callback.
+/// A page whose prompt is open.
 pub(crate) struct Waits {
-    id: String,
-    thread: String,
-    callback: sign_in::Callback,
+    request: UiRequest,
+    link: Link,
     _permit: OwnedSemaphorePermit,
 }
 
-/// Opens `url` for the command that process `pid` belongs to: Ok once the tab shows, with the callback it waits for.
-async fn open(server: &Server, pid: Option<u32>, url: &str, waiting: &Arc<Semaphore>) -> Result<Option<Waits>, String> {
+impl Waits {
+    fn prompt(&self) -> Prompt {
+        let thread = self.request.session.clone().unwrap_or_default();
+        (thread, self.request.id.clone())
+    }
+}
+
+/// Opens `url` for the command that process `pid` belongs to: Ok once its prompt is open.
+async fn open(server: &Server, pid: Option<u32>, url: &str, pages: &Pages) -> Result<Waits, String> {
     let link = Link::parse(url)?;
     let pid = pid.ok_or("Nexus could not tell which command asked.")?;
     let found = nexus_task::spawn_blocking(move || {
@@ -146,44 +171,50 @@ async fn open(server: &Server, pid: Option<u32>, url: &str, waiting: &Arc<Semaph
     .await;
     let (chain, said, program) = found.map_err(|error| error.to_string())?;
     let caller = caller::resolve(&chain, |leader| leads(server, leader), said.as_deref());
-    open_for(server, &caller, program.as_deref(), &link, waiting).await
+    open_for(server, &caller, program.as_deref(), link, pages).await
 }
 
-/// Opens `link` for `caller`, after Nexus's gate: Ok once the tab shows, with the callback it waits for.
+/// Opens `link` for `caller`, after Nexus's gate: Ok once its prompt is open.
 pub(crate) async fn open_for(
     server: &Server,
     caller: &Caller,
     program: Option<&str>,
-    link: &Link,
-    waiting: &Arc<Semaphore>,
-) -> Result<Option<Waits>, String> {
-    if !server.hub.v2.offers(&Feature::SignIn) {
-        return Err(NO_APP.into());
-    }
-    let thread = server.api.workbench().sign_in_gate(caller, link, program).await?;
-    let permit = match link.callback {
-        Some(_) => Some(
-            waiting
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| "Too many sign-ins wait for their page. Finish one first.".to_owned())?,
-        ),
-        None => None,
-    };
-    let id = format!("si_{}", uuid::Uuid::now_v7().simple());
+    link: Link,
+    pages: &Pages,
+) -> Result<Waits, String> {
+    let workbench = server.api.workbench();
+    let thread = workbench.sign_in_gate(caller, &link, program).await?;
+    let permit = pages
+        .waiting
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "Too many pages wait for the person. Finish one first.".to_owned())?;
     let args = Open {
-        id: id.clone(),
         url: link.url.clone(),
         site: link.site.to_string(),
         callback: link.callback.clone(),
     };
-    ask(server, &thread, OPEN, &args, OPEN_WAIT).await?;
-    Ok(link.callback.clone().zip(permit).map(|(callback, permit)| Waits {
+    let id = format!("si_{}", uuid::Uuid::now_v7().simple());
+    let who = program.map_or_else(|| "A command".to_owned(), |program| format!("`{program}`"));
+    let summary = format!("{who} opened a page on {} in this session's browser.", link.site);
+    let prompt = (thread.clone(), id.clone());
+    pages.left.add(prompt.clone()).map_err(|error| error.to_string())?;
+    if let Err(error) = workbench.open_page_prompt(&thread, &id, &args, summary) {
+        let _ = pages.left.remove(&prompt);
+        return Err(error);
+    }
+    let request = UiRequest {
         id,
-        thread,
-        callback,
+        session: Some(thread),
+        feature: Feature::SignIn,
+        command: OPEN.to_owned(),
+        args: serde_json::to_value(&args).map_err(|error| error.to_string())?,
+    };
+    Ok(Waits {
+        request,
+        link,
         _permit: permit,
-    }))
+    })
 }
 
 /// What leads the Linux session `leader`: a command of a session's terminal, or the person's own shell of a session.
@@ -195,55 +226,38 @@ fn leads(server: &Server, leader: u32) -> Option<Leads> {
     Some(Leads { thread, person: true })
 }
 
-/// Waits for the tab's request to the callback, sends it to the command, and tells the app how it went.
-pub(crate) async fn relay(server: &Server, waits: Waits) {
-    let caught = match ask(server, &waits.thread, CALLBACK, &json!({"id": waits.id}), CALLBACK_WAIT).await {
-        Ok(caught) => caught,
-        // The person closed the tab, or the app left: the command keeps waiting, as it would for a browser.
-        Err(_) => return,
+/// Waits for the app's answer, sends a caught callback to the command, and closes the prompt.
+pub(crate) async fn finish(server: &Server, pages: &Pages, waits: Waits) {
+    let wait = match waits.link.callback {
+        Some(_) => CALLBACK_WAIT,
+        None => OPEN_WAIT,
     };
-    let reached = match serde_json::from_value::<Caught>(caught) {
-        Ok(caught) => replay::send(&waits.callback, &caught).await,
-        Err(error) => Err(format!("The app's answer is not a request: {error}")),
-    };
-    let finished = match reached {
-        Ok(reached) => Finished {
-            id: waits.id,
-            status: Some(reached.status),
-            location: reached.location,
-            error: None,
+    let prompt = waits.prompt();
+    let answered = server.hub.v2.wait_for_app(waits.request.clone(), wait).await;
+    let decision = match answered {
+        Ok(answer) => match (serde_json::from_value::<Opened>(answer), &waits.link.callback) {
+            (Ok(Opened { caught: Some(caught) }), Some(callback)) => match replay::send(callback, &caught).await {
+                Ok(_) => Decision::Allow,
+                Err(why) => {
+                    eprintln!("nexus-host: send a page's callback to its command: {why}");
+                    Decision::Deny
+                }
+            },
+            (Ok(Opened { caught: None }), None) => Decision::Allow,
+            _ => {
+                eprintln!("nexus-host: the app's answer to a page does not fit its link");
+                Decision::Deny
+            }
         },
-        Err(why) => Finished {
-            id: waits.id,
-            status: None,
-            location: None,
-            error: Some(why),
-        },
+        // The person closed the tab or said no: the command keeps waiting, as it would for a browser.
+        Err(Unanswered::Failed(_) | Unanswered::Denied | Unanswered::Refused(_)) => Decision::Deny,
+        Err(Unanswered::Unavailable | Unanswered::Ended) => Decision::Expired,
     };
-    if let Err(why) = ask(server, &waits.thread, RESULT, &finished, RESULT_WAIT).await {
-        eprintln!("nexus-host: tell the app how a sign-in went: {why}");
+    let (thread, id) = &prompt;
+    if let Err(error) = server.api.workbench().close_page_prompt(thread, id, decision) {
+        eprintln!("nexus-host: close a page's prompt: {error}");
     }
-}
-
-/// Asks an app that offers `signIn` to do `command` for session `thread`.
-async fn ask(
-    server: &Server,
-    thread: &str,
-    command: &str,
-    args: &impl Serialize,
-    wait: Duration,
-) -> Result<Value, String> {
-    let request = UiRequest {
-        id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
-        session: Some(thread.to_owned()),
-        feature: Feature::SignIn,
-        command: command.to_owned(),
-        args: serde_json::to_value(args).map_err(|error| error.to_string())?,
-    };
-    server.hub.v2.ask_app(request, wait).await.map_err(|why| match why {
-        Unanswered::Failed(why) | Unanswered::Refused(why) => why,
-        Unanswered::Denied => "The person closed the page.".to_owned(),
-        Unanswered::Unavailable => NO_APP.to_owned(),
-        Unanswered::Ended => "The Nexus app stopped before it answered.".to_owned(),
-    })
+    if let Err(error) = pages.left.remove(&prompt) {
+        eprintln!("nexus-host: note the open pages: {error}");
+    }
 }
