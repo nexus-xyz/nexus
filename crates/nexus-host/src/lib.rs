@@ -656,6 +656,10 @@ pub async fn serve_locked(
             if let Some(relay) = &relay {
                 relay.serve_bot_turns(workbench.clone(), tokio::runtime::Handle::current());
                 features.push(nexus_workbench::bot_turns::FEATURE.into());
+                // Its session history task sends their turn markers while the organization keeps no history.
+                if host.history_secrets().is_some() {
+                    features.push(cloud_history::markers::FEATURE.into());
+                }
             }
             // The app's service runs what needs no app itself while none is connected.
             if local.is_some()
