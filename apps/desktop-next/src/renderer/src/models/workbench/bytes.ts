@@ -1,9 +1,11 @@
 // Terminal bytes and files travel as base64.
 
-const fromBase64 = (Uint8Array as { fromBase64?: (data: string) => Uint8Array }).fromBase64
+const fromBase64 = (Uint8Array as { fromBase64?: (data: string) => Uint8Array<ArrayBuffer> }).fromBase64
 const toBase64 = (Uint8Array.prototype as { toBase64?: () => string }).toBase64
 
-export function decode(data: string): Uint8Array {
+// The runtime's own decoder where it has one (Electron's does: about 3.5 ms for 3 MB). Either way far faster than
+// `Uint8Array.from(atob(data), callback)`, which calls a function per byte: about 210 ms for 3 MB.
+export function decode(data: string): Uint8Array<ArrayBuffer> {
   if (fromBase64) return fromBase64(data)
   const text = atob(data)
   const bytes = new Uint8Array(text.length)

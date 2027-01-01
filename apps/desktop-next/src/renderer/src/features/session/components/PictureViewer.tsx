@@ -2,6 +2,7 @@ import { Check, ChevronLeft, ChevronRight, Copy, Download, X } from 'lucide-reac
 import { useState } from 'react'
 import { failed } from '@/models/notices'
 import type { Picture } from '@/models/sessions'
+import { decode } from '@/models/workbench/bytes'
 import { call } from '@/services/platform'
 import { IconButton, Modal } from '@/ui'
 import { named, source } from '../picture'
@@ -29,7 +30,7 @@ export function PictureViewer({ pictures, at, move, close }: Shown) {
   }
   const copy = async () => {
     // The clipboard takes PNG only.
-    const raw = Uint8Array.from(atob(one.data!), (c) => c.charCodeAt(0))
+    const raw = decode(one.data!)
     const picture = await createImageBitmap(new Blob([raw], { type: one.type }))
     const canvas = new OffscreenCanvas(picture.width, picture.height)
     canvas.getContext('2d')!.drawImage(picture, 0, 0)

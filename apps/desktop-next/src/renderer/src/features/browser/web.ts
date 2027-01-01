@@ -4,6 +4,7 @@ import { addFiles } from '@/features/composer'
 import { readDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
 import { closePane, toolShown } from '@/models/pane'
+import { decode } from '@/models/workbench/bytes'
 import { call } from '@/services/platform'
 
 export async function openAddress(session: string, address: string, newTab = false) {
@@ -18,7 +19,7 @@ export async function takePicture(session: string) {
   try {
     const data = await call('app.web.screenshot', { session })
     if (!data) return notify("The page hasn't loaded yet")
-    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
+    const bytes = decode(data)
     await addFiles(session, [new File([bytes], 'browser.jpg', { type: 'image/jpeg' })])
     notify('Screenshot added to your message')
   } catch (error) {
