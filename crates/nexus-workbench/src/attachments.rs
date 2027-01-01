@@ -208,18 +208,37 @@ pub(crate) fn about(root: &Path, thread_id: &str, id: &str) -> Result<(About, Pa
 /// The owner of an upload that a session which does not exist yet will take. No session has this id.
 pub(crate) const NO_SESSION: &str = "new";
 
-/// Gives session `thread_id` the finished upload `id` of [`NO_SESSION`]'s. The upload stays there until it is stale, so
-/// a start that fails can be tried again under another id.
-pub(crate) fn take_unowned(root: &Path, thread_id: &str, id: &str) -> Result<()> {
+/// Gives session `thread_id` the finished upload `id` of [`NO_SESSION`]'s. When `keep`, the upload stays there until it
+/// is stale, so a start that fails can be tried again under another id. Else it moves: an incognito session's files
+/// go with it ([`remove`]).
+pub(crate) fn take_unowned(root: &Path, thread_id: &str, id: &str, keep: bool) -> Result<()> {
     let (_, from) = upload_paths(root, Some(NO_SESSION), id)?;
     let (_, to) = upload_paths(root, Some(thread_id), id)?;
-    if to.exists() && about_path(&to).exists() {
-        return Ok(());
+    let both = [(from.clone(), to.clone()), (about_path(&from), about_path(&to))];
+    if !(to.exists() && about_path(&to).exists()) {
+        for (from, to) in &both {
+            let taken = if keep {
+                std::fs::copy(from, to).map(drop)
+            } else {
+                std::fs::rename(from, to)
+            };
+            taken.map_err(|error| error.to_string())?;
+        }
     }
-    for (from, to) in [(&from, &to), (&about_path(&from), &about_path(&to))] {
-        std::fs::copy(from, to).map_err(|error| error.to_string())?;
+    if !keep {
+        for (from, _) in &both {
+            gone(std::fs::remove_file(from)).map_err(|error| error.to_string())?;
+        }
     }
     Ok(())
+}
+
+/// `result`, with a file or folder that was not there as gone.
+fn gone(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
 
 /// Deletes an upload for session `thread_id` (None: one from an older app), finished or not (nothing there is fine).
@@ -246,15 +265,20 @@ pub fn session_dir(root: &Path, thread_id: &str) -> Option<PathBuf> {
     plain.then(|| root.join(thread_id))
 }
 
-/// Deletes everything attached to the session (nothing there is fine).
+/// Deletes everything attached to the session, and its uploads that no message took (nothing there is fine).
 pub fn remove(root: &Path, thread_id: &str) -> Result<()> {
     let Some(dir) = session_dir(root, thread_id) else {
         return Ok(());
     };
-    match std::fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not delete attachments: {e}")),
-        _ => Ok(()),
+    let mut failed = gone(std::fs::remove_dir_all(&dir)).err();
+    // The session's uploads are `<session>.<upload>.*`: no id holds a dot.
+    let prefix = format!("{thread_id}.");
+    for entry in std::fs::read_dir(uploads(root)).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            failed = failed.or(gone(std::fs::remove_file(entry.path())).err());
+        }
     }
+    failed.map_or(Ok(()), |e| Err(format!("Could not delete attachments: {e}")))
 }
 
 /// Keep files outside the repository, in the session's folder under `root`, with private permissions and unique names.

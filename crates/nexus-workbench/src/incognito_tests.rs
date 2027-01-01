@@ -170,9 +170,13 @@ async fn the_next_start_deletes_an_incognito_session_that_a_crash_left() {
     let plain = workbench.create_thread(new_thread(&project)).await.expect("plain").id;
     let attachments = bench.folder.path().join("attachments");
     let attached = |id: &str| crate::attachments::session_dir(&attachments, id).expect("a folder");
+    // An upload it took but no message sent yet waits beside the others.
+    let staged = |id: &str| attachments.join(".uploads").join(format!("{id}.u1.done"));
     for id in [&id, &plain] {
         std::fs::create_dir_all(attached(id)).expect("folder");
         std::fs::write(attached(id).join("notes.txt"), SECRET).expect("an attached file");
+        std::fs::create_dir_all(staged(id).parent().expect("uploads")).expect("uploads");
+        std::fs::write(staged(id), SECRET).expect("a staged upload");
     }
     // The process ends without deleting it.
     workbench.shutdown().await;
@@ -190,8 +194,42 @@ async fn the_next_start_deletes_an_incognito_session_that_a_crash_left() {
     let again = Workbench::new(store, bench.host.clone(), config).expect("the next start");
     assert!(again.record(&id).is_err(), "the incognito session is gone");
     assert!(!attached(&id).exists(), "its attached files too");
+    assert!(!staged(&id).exists(), "and its staged upload");
     assert!(again.record(&plain).is_ok(), "a normal session stays");
-    assert!(attached(&plain).exists(), "with its attached files");
+    assert!(attached(&plain).exists() && staged(&plain).exists(), "with its files");
+    assert!(again.store().incognito_sessions().expect("read").is_empty());
+}
+
+/// A scratch folder that can't go keeps the session's mark, and the next start deletes it. A folder nobody may write
+/// in stands for a file that Windows keeps open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_scratch_folder_that_stays_keeps_the_mark_until_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let id = incognito_session(&workbench, &project).await;
+    let locked = scratch(&id).join("opencode");
+    std::fs::create_dir_all(&locked).expect("folder");
+    std::fs::write(locked.join("opencode.db"), SECRET).expect("its database");
+    let mode = |bits| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(bits)).expect("mode");
+    mode(0o500);
+
+    workbench.delete_thread(&id).await.expect("deleted");
+    assert!(workbench.record(&id).is_err(), "the session is gone");
+    assert!(!is(&id));
+    assert_eq!(
+        workbench.store().incognito_sessions().expect("read"),
+        std::slice::from_ref(&id)
+    );
+    workbench.shutdown().await;
+    drop(workbench);
+
+    mode(0o700);
+    let store = crate::Store::open(&bench.file()).expect("store");
+    let again = Workbench::new(store, bench.host.clone(), crate::Config::default()).expect("the next start");
+    assert!(!scratch(&id).exists());
     assert!(again.store().incognito_sessions().expect("read").is_empty());
 }
 
@@ -213,6 +251,12 @@ async fn a_failed_start_leaves_no_mark() {
     drop(begun);
     assert!(!is(id));
     assert!(workbench.store().incognito_sessions().expect("read").is_empty());
+}
+
+/// Removes what a launch alone made for session `id`.
+fn forget(id: &str) {
+    sessions().remove(id);
+    let _ = std::fs::remove_dir_all(scratch(id));
 }
 
 fn launch_of(args: &[&str]) -> Launch {

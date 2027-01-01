@@ -3054,6 +3054,67 @@ async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Every file under `folder`, in its folders too.
+fn files_under(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// A file sent before an incognito session existed moves into it, and its delete leaves no byte of the file.
+#[tokio::test]
+async fn an_incognito_session_leaves_no_upload_behind() {
+    use base64::Engine;
+    use nexus_protocol::args::UploadAttachmentArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+
+    const SECRET: &str = "incognito-upload-7d2e51";
+    let s = setup("start-incognito-upload");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let data = base64::engine::general_purpose::STANDARD.encode(SECRET);
+    let upload: UploadAttachmentArgs = serde_json::from_value(json!({
+        "upload": "u-1", "name": "private.txt", "mediaType": "text/plain", "data": data, "done": true,
+        "idempotencyKey": "u-1-1",
+    }))
+    .expect("an upload");
+    let private = s.api.upload_attachment(upload).await.expect("sent").expect("its id");
+    let intent = json!({
+        "project": project["id"], "text": "Read it", "mode": "plan", "attachments": [private], "incognito": true,
+    });
+    let shown: StartIntent = serde_json::from_value(intent.clone()).expect("an intent");
+    let preview = s.api.resolve_session_start(&shown).await.expect("resolved");
+    let mut args = intent;
+    args["account"] = preview.account.expect("an account").into();
+    args["idempotencyKey"] = "k-1".into();
+    let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+    let started = s.api.create_session(args).await.expect("started");
+
+    let root = s.root.join("home/.nexus/attachments");
+    let holding = || {
+        let holds = |file: &PathBuf| {
+            std::fs::read(file).is_ok_and(|bytes| bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()))
+        };
+        files_under(&root).into_iter().filter(holds).count()
+    };
+    assert_eq!(
+        holding(),
+        1,
+        "the session's own file, and no copy left where it was sent"
+    );
+    call(&s.api, "wb_thread_delete", json!({ "threadId": started.session })).await;
+    assert_eq!(holding(), 0);
+    assert_eq!(files_under(&root), Vec::<PathBuf>::new());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_local_first_message_cannot_be_created_in_a_new_account_scope() {
     const LOCAL_SCOPE: &str = "|";

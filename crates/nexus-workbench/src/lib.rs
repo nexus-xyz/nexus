@@ -4810,7 +4810,7 @@ impl Workbench {
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
-        incognito::delete(&self.store(), thread_id)?;
+        incognito::delete(&self.store(), self.attachments_root().as_deref(), thread_id)?;
         self.forget_gateway_owner(thread_id);
         self.inner
             .host

@@ -10,7 +10,7 @@ use crate::Result;
 pub(super) const STEP: Step = Step {
     min_writer: 1,
     only_adds: true,
-    // `deleted`: its rows are gone, but the write-ahead log may still hold them.
+    // `deleted`: its rows and files are gone, but the write-ahead log may still hold the rows.
     run: |db| {
         db.execute_batch(
             "create table incognito_sessions (thread_id text primary key, deleted integer not null default 0);",
@@ -70,11 +70,15 @@ impl Store {
     /// Deletes incognito session `id` with all its rows, and overwrites what they held in the file: `secure_delete`
     /// zeroes the freed pages, and a checkpoint takes them out of the write-ahead log. A reader can hold the log, and
     /// then the session's mark stays, so the next delete or start tries again ([`crate::incognito::recover`]).
-    pub(crate) fn delete_incognito(&self, id: &str) -> Result<()> {
+    /// `files_gone`: its files outside the store went too. Else the mark stays for good, so the next start tries again.
+    pub(crate) fn delete_incognito(&self, id: &str, files_gone: bool) -> Result<()> {
         self.db.pragma_update(None, "secure_delete", true).map_err(sql)?;
         let deleted = self.delete_thread(id).and_then(|()| {
             self.db
-                .execute("update incognito_sessions set deleted = 1 where thread_id = ?1", [id])
+                .execute(
+                    "update incognito_sessions set deleted = ?2 where thread_id = ?1",
+                    params![id, files_gone],
+                )
                 .map(drop)
                 .map_err(sql)
         });

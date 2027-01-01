@@ -32,23 +32,28 @@ pub(crate) fn is(id: &str) -> bool {
     sessions().contains(id)
 }
 
-pub(crate) fn forget(id: &str) {
-    sessions().remove(id);
-    remove_scratch(id);
-}
-
 /// The folder for what session `id`'s agent writes whatever it is told. It goes with the session.
 pub(crate) fn scratch(id: &str) -> PathBuf {
     std::env::temp_dir().join("nexus-incognito").join(id)
 }
 
-fn remove_scratch(id: &str) {
-    let folder = scratch(id);
-    if let Err(error) = std::fs::remove_dir_all(&folder)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("nexus-workbench: {id}: could not delete its incognito folder: {error}");
+/// Deletes incognito session `id` from `store`, with its files: those attached under `attachments`, and its scratch
+/// folder. The files go first. While one stays, the session's mark stays too, so the next start tries again.
+fn clean(store: &crate::store::Store, attachments: Option<&Path>, id: &str) -> Result<()> {
+    let attached = attachments.map_or(Ok(()), |root| crate::attachments::remove(root, id));
+    let scratch = match std::fs::remove_dir_all(scratch(id)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Could not delete its incognito folder: {error}"))
+        }
+        _ => Ok(()),
+    };
+    let files = attached.and(scratch);
+    if let Err(error) = &files {
+        eprintln!("nexus-workbench: {id}: the next start deletes the incognito session's files: {error}");
     }
+    store.delete_incognito(id, files.is_ok())?;
+    sessions().remove(id);
+    Ok(())
 }
 
 /// Whether `agent` can run incognito: on its own login when `own_login`. The refusal says why.
@@ -108,14 +113,13 @@ pub(crate) fn title(id: &str) -> Option<String> {
     is(id).then(|| TITLE.to_owned())
 }
 
-/// Deletes session `id` from `store`. An incognito one is overwritten, and its folder goes too.
-pub(crate) fn delete(store: &crate::store::Store, id: &str) -> Result<()> {
+/// Deletes session `id` from `store`. An incognito one is overwritten, and its files under `attachments` and its
+/// scratch folder go first.
+pub(crate) fn delete(store: &crate::store::Store, attachments: Option<&Path>, id: &str) -> Result<()> {
     if !is(id) {
         return store.delete_thread(id);
     }
-    store.delete_incognito(id)?;
-    forget(id);
-    Ok(())
+    clean(store, attachments, id)
 }
 
 /// Changes the launch of session `id`, when it is incognito, so that it keeps nothing: no usage report, no shared
@@ -175,31 +179,23 @@ impl Drop for Begun {
         let Some(workbench) = self.workbench.take() else {
             return;
         };
-        if let Err(error) = workbench.store().delete_incognito(&self.id) {
+        let attachments = workbench.attachments_root();
+        if let Err(error) = clean(&workbench.store(), attachments.as_deref(), &self.id) {
             eprintln!(
                 "nexus-workbench: {}: could not delete the incognito session: {error}",
                 self.id
             );
         }
-        forget(&self.id);
+        sessions().remove(&self.id);
     }
 }
 
-/// Deletes the incognito sessions that a crash or a quit left in `store`, with their files attached under
-/// `attachments`, then answers its open sessions. Runs once, as the workbench opens to own the store: a workbench
-/// beside the owner must not, since the owner may run them. A session whose files stay stays too, still incognito, so
-/// the next start or the person's Delete tries again.
+/// Deletes the incognito sessions that a crash, a quit or a failed cleanup left in `store`, with their files attached
+/// under `attachments`, then answers its open sessions. Runs once, as the workbench opens to own the store: a
+/// workbench beside the owner must not, since the owner may run them.
 pub(crate) fn recover(store: &crate::store::Store, attachments: Option<&Path>) -> Result<Vec<(String, i64)>> {
     for id in store.incognito_sessions()? {
-        if let Some(root) = attachments
-            && let Err(error) = crate::attachments::remove(root, &id)
-        {
-            eprintln!("nexus-workbench: {id}: the incognito session stays until its attached files go: {error}");
-            sessions().insert(id);
-            continue;
-        }
-        store.delete_incognito(&id)?;
-        forget(&id);
+        clean(store, attachments, &id)?;
     }
     store.open_sessions()
 }
