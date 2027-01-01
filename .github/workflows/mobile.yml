@@ -62,10 +62,27 @@ jobs:
       - name: app typecheck
         working-directory: apps/mobile
         run: npm run typecheck
+      # Metro's transform cache ($TMPDIR/metro-cache, about 70 MB) for the check below. Metro keys each entry by the
+      # file's contents and the transform options, so a restored entry never stands for changed code. Screens a build
+      # turns off are left out when Metro resolves modules (metro.config.js), which this cache does not hold. main
+      # writes the cache, every other ref only restores it.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: metro-cache
+        with:
+          path: ${{ runner.temp }}/metro-cache
+          key: metro-release-${{ runner.os }}-${{ hashFiles('apps/mobile/package-lock.json') }}
+          restore-keys: metro-release-${{ runner.os }}-
       # Builds the production bundle a Release build embeds and fails if it holds the debug-only API-key sign-in.
       - name: release bundle has no debug sign-in
         working-directory: apps/mobile
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: node scripts/release-bundle-check.mjs
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: github.ref == 'refs/heads/main' && steps.metro-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/metro-cache
+          key: ${{ steps.metro-cache.outputs.cache-primary-key }}
       # The config a fork builds with: it resolves, and it names no store account and no host but nexus.inc's.
       # Nexus's own come from the release workflow's variables.
       - name: Expo config
