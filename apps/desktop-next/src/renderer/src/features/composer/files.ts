@@ -10,6 +10,7 @@ import { filesOfStart, knownSession, type SentUp, startFiles, useCloudStarts } f
 import { onScopeReset, samePerson, scopedStore } from '@/models/scope'
 import { ask } from '@/models/change'
 import { useOutbox } from '@/models/sessions/outbox'
+import { encode } from '@/models/workbench/bytes'
 
 // The files of a message that is not sent yet, by draft. Their names are kept beside the draft's text (models/kept.ts)
 // and their bytes by the platform (`app.draftFile.*`), so both are there after a reload. They go when the session has the
@@ -291,13 +292,6 @@ export async function addFiles(draft: string, given: Iterable<File>) {
   }
 }
 
-// apply, not a spread: a spread walks the typed array through its iterator, and a 512 KiB piece took about 11 ms in
-// Electron's V8 instead of about 1.4 ms, some 2 s of a busy page for a 100 MB file.
-function base64(bytes: Uint8Array): string {
-  let text = ''
-  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000) as unknown as number[])
-  return btoa(text)
-}
 
 /** Sends one file to the server, in pieces, and answers its id. */
 export async function sendFile(server: CoreServerName, session: string | null, file: { name: string; type: string; size: number; file: Blob }): Promise<string> {
@@ -306,7 +300,7 @@ export async function sendFile(server: CoreServerName, session: string | null, f
   for (let at = 0; at < file.size; at += UPLOAD_CHUNK) {
     const bytes = new Uint8Array(await file.file.slice(at, at + UPLOAD_CHUNK).arrayBuffer())
     const done = at + UPLOAD_CHUNK >= file.size
-    const answer = await ask(server, 'uploadAttachment', { session, upload: id, name: file.name, mediaType: file.type, data: base64(bytes), done })
+    const answer = await ask(server, 'uploadAttachment', { session, upload: id, name: file.name, mediaType: file.type, data: encode(bytes), done })
     attachment = answer.attachment
   }
   if (!attachment) throw new Error("The file didn't upload. Try again.")
