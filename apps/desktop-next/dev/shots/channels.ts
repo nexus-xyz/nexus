@@ -454,6 +454,7 @@ export default {
   },
   // Make the two small attachments in this browser, using its own codecs.
   media: {
+    search: '&chrome=mac',
     world: 'channels',
     path: '/channel/general',
     run: async (page) => {
@@ -501,6 +502,8 @@ export default {
       await view.locator('img').waitFor()
       await view.click()
       const dialog = page.getByRole('dialog')
+      const filename = await dialog.locator('span').filter({ hasText: 'Signups.png' }).boundingBox()
+      assert(filename && filename.x >= 78, 'Keep the filename clear of the Mac window buttons')
       await dialog.getByRole('button', { name: 'Zoom in' }).click()
       await dialog.getByText('2×').waitFor()
       await dialog.getByRole('button', { name: 'Next attachment' }).click()

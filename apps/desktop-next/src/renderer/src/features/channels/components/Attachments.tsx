@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, Download, ImageOff, Maximize2, Paperclip, Play, X, ZoomIn, ZoomOut } from 'lucide-react'
-import { call } from '@/services/platform'
+import { lightsRoom } from '@shared/titleBar'
+import { useSettings } from '@/models/settings'
+import { call, platform } from '@/services/platform'
 import { Button, Icon, IconButton, Modal, Spinner } from '@/ui'
 import { download } from '../files'
 import { fileSize, mediaType, previewBlob, type Attachment } from '../media'
@@ -60,6 +62,9 @@ function Thumbnail({ file }: { file: Attachment }) {
 }
 
 function Viewer({ files, index, select }: { files: Attachment[]; index: number; select(index?: number): void }) {
+  const { has, os } = platform()
+  const windowZoom = useSettings((s) => s.zoom)
+  const lights = has.ownTitleBar && os === 'mac' ? lightsRoom(windowZoom) : 0
   const file = files[index]!
   const [zoom, setZoom] = useState(1)
   const image = mediaType(file)!.startsWith('image/')
@@ -79,7 +84,7 @@ function Viewer({ files, index, select }: { files: Attachment[]; index: number; 
         event.preventDefault()
       }}>
         <div className="drag flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{file.name}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-medium" style={{ marginLeft: lights }}>{file.name}</span>
           <span className="text-xs text-muted-foreground max-sm:hidden">{fileSize(file.size)}</span>
           <IconButton icon={Download} label="Download" onClick={() => void download(file.id, file.name)} />
           <IconButton icon={X} label="Close preview" data-autofocus onClick={() => select()} />
