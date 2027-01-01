@@ -260,10 +260,21 @@ const READY_OUTPUT = /\b(?:local\s*:|(?:now\s+)?listening\s+(?:at|on)|server\s+r
 const CONTENT_COMMAND = /^\s*(?:cat|head|tail|sed|rg|grep|find|ls|less|more)\b/;
 const LOCAL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::(\d{1,5}))?(?:[/?#][^\s"'`<>()[\]{}]*)?/gi;
 
+// The Summary is read again over the whole history on each new event. A call's input is the same object each time, so
+// what its output says about a server is kept with it while the output stays the same.
+const servers = new WeakMap<object, { name: string; output: string; preview: Preview | null }>();
+
 /** A server the command's output names: the last local address, when the command or its output says it is a server. */
 function commandServer(call: Call, output: string): Preview | null {
   if (!COMMAND_TOOLS.has(call.name)) return null;
-  const command = str(call.input.command);
+  const had = servers.get(call.input);
+  if (had?.name === call.name && had.output === output) return had.preview;
+  const preview = serverOf(str(call.input.command), output);
+  servers.set(call.input, { name: call.name, output, preview });
+  return preview;
+}
+
+function serverOf(command: string, output: string): Preview | null {
   if (CONTENT_COMMAND.test(command)) return null;
   const clean = output.replace(ANSI, "");
   return SERVER_COMMAND.test(command) || READY_OUTPUT.test(clean) ? lastLocal(clean) : null;
