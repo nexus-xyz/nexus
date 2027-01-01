@@ -16,13 +16,24 @@ appId: ${APP_ID}
     timeout: 30000
 
 # action: cloud.connect-github
-- tapOn: "GitHub account.*"
-# The account choice opens under the prompt, below the fold.
-- scrollUntilVisible:
-    element: "Connect GitHub.*"
-    direction: DOWN
-    timeout: 30000
-    centerElement: true
+# The account choice opens under the prompt, below the fold. The page still fills in (models, repositories) when it
+# opens, and a tap while it moves can be lost. Maestro sees that change and does not tap again, so the flow taps again
+# until "Connect GitHub" shows, at most three times. It still fails if "Connect GitHub" never shows.
+- retry:
+    maxRetries: 2
+    commands:
+      - scrollUntilVisible:
+          element: "GitHub account.*"
+          direction: UP
+          timeout: 10000
+      - tapOn:
+          text: "GitHub account.*"
+          retryTapIfNoChange: true
+      - scrollUntilVisible:
+          element: "Connect GitHub.*"
+          direction: DOWN
+          timeout: 15000
+          centerElement: true
 - tapOn: "Connect GitHub.*"
 - runFlow:
     file: ../common/page-opened.yaml
