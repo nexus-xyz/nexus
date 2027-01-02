@@ -20,6 +20,7 @@ import type { HostContext } from './context'
 import { bridge, cutsWindows, TOKEN_EXPIRED } from './core'
 import { installedLatex } from './latex/installed'
 import { LocalService, wsTransport } from './local'
+import { localTurns } from './localBots'
 import { log, toMain } from './log'
 import { NexusAgent, serveHere } from './nexus'
 import { dataDir, INSTALLED_ID, installedAppThere, installedDataDir, tookPlace } from './paths'
@@ -121,7 +122,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     process.once('exit', () => compiler.stopNow())
     return compiler
   })
-  const context: HostContext = { auth, local, plans, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), botNews: () => bots.now(), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
+  const localBots = localTurns(auth, local)
+  const context: HostContext = { auth, local, plans, bots: localBots, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), botNews: () => bots.now(), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
   const open: Record<CoreServerName, Set<(code: number | null) => void>> = { local: new Set(), cloud: new Set(), nexus: new Set() }
@@ -193,6 +195,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     if (restoring) return
     broadcast('auth.state', state)
     void plans.settle()
+    localBots.poke()
     endAll('cloud')
     tellAccount()
   })
@@ -203,6 +206,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     if (view.state === 'ready') void ownFolders({ from: installedDataDir(), to: dataDir(), replaced: place && !installedAppThere(), engine: local })
     if (view.state === 'ready' && place) void bringConnectors(local, askOldSecret).catch((error: Error) => log('warn', `connectors of the older app: ${error.message}`))
     if (view.state === 'ready') news.start('local', local.core())
+    if (view.state === 'ready') localBots.poke()
     else if (view.state !== 'offline') news.stop('local')
   })
 
@@ -227,6 +231,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   markRestored()
   broadcast('auth.state', auth.state())
   void plans.settle().then(() => plans.bots.begin())
+  // A turn that runs when the app quits stays on disk: the next start goes on with it while its lease holds.
+  localBots.begin()
   await local.start()
 }
 

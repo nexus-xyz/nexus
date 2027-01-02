@@ -8,6 +8,8 @@ use std::sync::Mutex;
 struct Memory {
     threads: Mutex<Vec<(String, Vec<String>, bool)>>,
     unknown: Mutex<HashSet<String>>,
+    /// The threads Gateway owns (a bot's conversation).
+    owned: Mutex<HashSet<String>>,
 }
 
 impl Memory {
@@ -25,6 +27,7 @@ impl Memory {
                     .collect(),
             ),
             unknown: Mutex::default(),
+            owned: Mutex::default(),
         }
     }
 }
@@ -32,6 +35,7 @@ impl Memory {
 impl Log for Memory {
     fn threads(&self) -> Result<Vec<LoggedThread>> {
         let unknown = self.unknown.lock().map_err(|_| "poisoned")?;
+        let owned = self.owned.lock().map_err(|_| "poisoned")?;
         Ok(self
             .threads
             .lock()
@@ -42,6 +46,7 @@ impl Log for Memory {
                 last_seq: bodies.len() as i64,
                 archived: *archived,
                 known: !unknown.contains(id),
+                gateway_owned: owned.contains(id),
             })
             .collect())
     }
@@ -71,6 +76,8 @@ impl Log for Memory {
 #[derive(Default)]
 struct Fake {
     stored: Mutex<HashMap<String, Vec<Value>>>,
+    /// What each thread sent while the history was off: Gateway reads it and stores none of it.
+    unstored: Mutex<HashMap<String, Vec<Value>>>,
     off: Mutex<bool>,
     down: Mutex<bool>,
     calls: Mutex<Vec<String>>,
@@ -124,6 +131,8 @@ impl Remote for Fake {
                 return Err(Error::Transport(nexus_client::Transport::Timeout));
             }
             if *self.off.lock().expect("off") {
+                let mut unstored = self.unstored.lock().expect("unstored");
+                unstored.entry(thread_id.to_string()).or_default().extend(events);
                 return Ok(None);
             }
             if let Some(error) = self.failing.lock().expect("failing").get(thread_id) {
@@ -374,8 +383,133 @@ async fn archived_threads_keep_their_history_and_deleted_ones_go() {
     assert_eq!(pusher.round().await, Outcome::Off);
     assert_eq!(pusher.round().await, Outcome::Off);
     assert_eq!(stored(&pusher, "a"), 3);
+    assert!(
+        pusher.remote.unstored.lock().expect("unstored").is_empty(),
+        "not a session Gateway owns"
+    );
     let mut backoff = FIRST_BACKOFF;
-    assert_eq!(wait(Outcome::Off, &mut backoff), RECHECK);
+    assert_eq!(wait(Outcome::Off, &mut backoff), TICK);
+}
+
+/// A log whose thread `bot` Gateway owns and whose thread `mine` the person owns, each with a turn: the input with its
+/// words, the turn's start, the agent's answer, a tool call and the turn's end.
+fn two_sessions() -> Memory {
+    let turn = |input: &str| {
+        vec![
+            json!({ "kind": "user", "text": "secret words", "inputId": input }).to_string(),
+            json!({ "kind": "turnStart", "turnId": "t_1", "inputId": input }).to_string(),
+            json!({ "kind": "assistant", "text": "secret answer" }).to_string(),
+            json!({ "kind": "tool", "input": { "command": "cat secret.txt" } }).to_string(),
+            json!({ "kind": "turnEnd", "turnId": "t_1", "status": "completed", "inputId": input, "cut": false })
+                .to_string(),
+        ]
+    };
+    let log = Memory::default();
+    *log.threads.lock().expect("threads") = vec![
+        ("bot".into(), turn("in_1"), false),
+        ("mine".into(), turn("in_2"), false),
+    ];
+    log.owned.lock().expect("owned").insert("bot".into());
+    log
+}
+
+fn unstored(pusher: &Pusher<Memory, Fake>, id: &str) -> Vec<Value> {
+    pusher
+        .remote
+        .unstored
+        .lock()
+        .expect("unstored")
+        .get(id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// With the history off, a session Gateway owns sends each event as a marker with no content, and asks Gateway again
+/// only after the recheck. Any other session sends nothing.
+#[tokio::test(start_paused = true)]
+async fn with_history_off_a_session_gateway_owns_sends_only_its_markers() {
+    let fake = Fake::default();
+    *fake.off.lock().expect("off") = true;
+    let mut pusher = Pusher::new(two_sessions(), fake);
+    assert_eq!(pusher.round().await, Outcome::Off);
+    assert_eq!(calls(&pusher), ["list", "append bot 5"]);
+    let sent = unstored(&pusher, "bot");
+    assert_eq!(
+        sent.iter()
+            .map(|event| event["seq"].as_i64().expect("seq"))
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5],
+        "every event's place, so Gateway sees the turn move"
+    );
+    let text = serde_json::to_string(&sent).expect("JSON");
+    assert!(!text.contains("secret"), "no content: {text}");
+    let body = |at: usize| serde_json::from_str::<Value>(sent[at]["body"].as_str().expect("body")).expect("JSON");
+    assert_eq!(body(0), json!({ "kind": "user", "inputId": "in_1" }));
+    assert_eq!(
+        body(1),
+        json!({ "kind": "turnStart", "turnId": "t_1", "inputId": "in_1" })
+    );
+    assert_eq!(sent[2]["omittedBytes"], 0);
+    assert_eq!(
+        body(4),
+        json!({ "kind": "turnEnd", "turnId": "t_1", "status": "completed", "inputId": "in_1", "cut": false })
+    );
+    assert!(unstored(&pusher, "mine").is_empty());
+    assert_eq!((stored(&pusher, "bot"), stored(&pusher, "mine")), (0, 0));
+
+    // Nothing new: no call, not even the list.
+    assert_eq!(pusher.round().await, Outcome::Off);
+    assert!(calls(&pusher).is_empty());
+    // A new event goes at the next round, alone.
+    pusher.log.threads.lock().expect("threads")[0]
+        .1
+        .push(json!({ "kind": "assistant", "text": "more" }).to_string());
+    assert_eq!(pusher.round().await, Outcome::Off);
+    assert_eq!(calls(&pusher), ["append bot 1"]);
+    // Gateway is asked again after the recheck.
+    tokio::time::advance(RECHECK).await;
+    assert_eq!(pusher.round().await, Outcome::Off);
+    assert_eq!(calls(&pusher), ["list"]);
+}
+
+/// The organization turns its history on while markers go: the next round reads Gateway's numbers and sends every
+/// session's whole history, with its content.
+#[tokio::test]
+async fn history_turned_on_while_markers_go_sends_the_whole_history() {
+    let fake = Fake::default();
+    *fake.off.lock().expect("off") = true;
+    let mut pusher = Pusher::new(two_sessions(), fake);
+    assert_eq!(pusher.round().await, Outcome::Off);
+    *pusher.remote.off.lock().expect("off") = false;
+    pusher.log.threads.lock().expect("threads")[0]
+        .1
+        .push(json!({ "kind": "assistant", "text": "more" }).to_string());
+    calls(&pusher);
+    // Gateway keeps history again and has nothing before the marker batch.
+    assert_eq!(pusher.round().await, Outcome::Resync);
+    assert_eq!(calls(&pusher), ["append bot 1"]);
+    assert_eq!(pusher.round().await, Outcome::Done);
+    assert_eq!(calls(&pusher), ["list", "append bot 6", "append mine 5"]);
+    assert_eq!((stored(&pusher, "bot"), stored(&pusher, "mine")), (6, 5));
+    let first = pusher.remote.stored.lock().expect("stored")["bot"][0].clone();
+    assert!(
+        first["body"].as_str().expect("body").contains("secret words"),
+        "the content now"
+    );
+}
+
+/// A restart forgets what Gateway took: the markers go again from the start, and Gateway's cursor ignores them.
+#[tokio::test]
+async fn a_restart_sends_the_markers_again_from_the_start() {
+    let fake = Fake::default();
+    *fake.off.lock().expect("off") = true;
+    let mut pusher = Pusher::new(two_sessions(), fake);
+    assert_eq!(pusher.round().await, Outcome::Off);
+    assert_eq!(calls(&pusher), ["list", "append bot 5"]);
+    assert_eq!(pusher.round().await, Outcome::Off);
+    let mut again = Pusher::new(two_sessions(), pusher.remote);
+    assert_eq!(again.round().await, Outcome::Off);
+    assert_eq!(calls(&again), ["list", "append bot 5"]);
 }
 
 /// Gateway stored a new thread's first batch and its answer was lost: no mark names the thread. Deleting it on the

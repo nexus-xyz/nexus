@@ -88,6 +88,7 @@ export const agentOf = (key: string) => key.replace(/-code$/, '')
 
 const NEWER: [string, string][] = [
   ['agent', 'coding agent'],
+  ['runsOn', 'place to run'],
   ['effort', 'reasoning'],
   ['fast', 'speed'],
 ]
