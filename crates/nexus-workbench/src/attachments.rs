@@ -233,6 +233,16 @@ pub(crate) fn take_unowned(root: &Path, thread_id: &str, id: &str, keep: bool) -
     Ok(())
 }
 
+/// Deletes the files of upload `id` of [`NO_SESSION`]'s, finished or not. Ok only when all of them are gone.
+pub(crate) fn remove_unowned(root: &Path, id: &str) -> Result<()> {
+    let (part, done) = upload_paths(root, Some(NO_SESSION), id)?;
+    [about_path(&done), done, part]
+        .iter()
+        .map(|path| gone(std::fs::remove_file(path)))
+        .fold(Ok(()), std::io::Result::and)
+        .map_err(|error| format!("Could not delete an upload: {error}"))
+}
+
 /// `result`, with a file or folder that was not there as gone.
 fn gone(result: std::io::Result<()>) -> std::io::Result<()> {
     match result {

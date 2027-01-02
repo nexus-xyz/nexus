@@ -317,10 +317,9 @@ impl Api {
             return Ok(());
         }
         let root = self.attachments_root()?;
-        // An incognito session takes the file itself, so nothing of it stays behind.
-        let keep = !crate::incognito::is(session);
+        let store = self.workbench().store();
         for id in ids {
-            attachments::take_unowned(&root, session, id, keep)
+            crate::incognito::take_upload(&store, &root, session, id)
                 .map_err(|_| Refusal::Argument("attachments", format!("There is no upload {id}.")))?;
         }
         Ok(())

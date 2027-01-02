@@ -42,7 +42,16 @@ pub(crate) fn scratch(id: &str) -> PathBuf {
 /// Deletes incognito session `id` from `store`, with its files: those attached under `attachments`, and its scratch
 /// folder. The files go first. While one stays, the session's mark stays too, so the next start tries again.
 fn clean(store: &crate::store::Store, attachments: Option<&Path>, id: &str) -> Result<()> {
-    let attached = attachments.map_or(Ok(()), |root| crate::attachments::remove(root, id));
+    let attached = attachments.map_or(Ok(()), |root| {
+        // An upload whose move failed halfway is still where it was sent.
+        let sent = store.incognito_uploads(id).and_then(|uploads| {
+            let each = uploads
+                .iter()
+                .map(|upload| crate::attachments::remove_unowned(root, upload));
+            each.fold(Ok(()), Result::and)
+        });
+        crate::attachments::remove(root, id).and(sent)
+    });
     let scratch = match std::fs::remove_dir_all(scratch(id)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("Could not delete its incognito folder: {error}"))
@@ -131,14 +140,29 @@ pub(crate) fn delete(store: &crate::store::Store, attachments: Option<&Path>, id
     clean(store, attachments, id)
 }
 
-/// Changes the launch of session `id`, when it is incognito, so that it keeps nothing: no usage report, no shared
-/// memory, and the agent's own no-history flags.
-pub(crate) fn launch(id: &str, summary: &crate::event::ThreadSummary, launch: &mut Launch) -> Result<()> {
+/// Gives new session `id` the upload `upload` that was sent before it had an id. An incognito session takes the file
+/// itself, so nothing of it stays behind, and notes it first: a move that fails halfway leaves it for [`clean`].
+pub(crate) fn take_upload(store: &crate::store::Store, root: &Path, id: &str, upload: &str) -> Result<()> {
     if !is(id) {
-        return Ok(());
+        return crate::attachments::take_unowned(root, id, upload, true);
     }
-    let own_login = summary.via == crate::event::Via::Subscription && summary.provider.is_none();
-    agent_launch(id, summary.agent, own_login, launch)
+    store.note_incognito_upload(id, upload)?;
+    crate::attachments::take_unowned(root, id, upload, false)
+}
+
+/// Readies the launch of session `id` to spawn. When it is incognito, it keeps nothing: no usage report, no shared
+/// memory, and the agent's own no-history flags. Then `steps` change its program. Either can refuse the start.
+pub(crate) fn launch(
+    id: &str,
+    summary: &crate::event::ThreadSummary,
+    launch: &mut Launch,
+    steps: Option<&dyn crate::harness::LaunchSteps>,
+) -> Result<()> {
+    if is(id) {
+        let own_login = summary.via == crate::event::Via::Subscription && summary.provider.is_none();
+        agent_launch(id, summary.agent, own_login, launch)?;
+    }
+    steps.map_or(Ok(()), |step| step.prepare_program(&mut launch.spawn))
 }
 
 fn agent_launch(id: &str, agent: SessionAgent, own_login: bool, launch: &mut Launch) -> Result<()> {

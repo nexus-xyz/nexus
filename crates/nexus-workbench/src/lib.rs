@@ -6693,9 +6693,8 @@ impl Workbench {
             &events,
             &record.summary.id,
         );
-        // Shared memory follows the project's Memory choice, and a review keeps to its repository.
+        // The project's shared and synced memory (project_memory_launch.rs). A review keeps to its repository.
         let memory_sharing = incognito::sharing(&thread_id, self.memory_sharing_launch(&project, review));
-        // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
         project_memory_launch::bind_session(&thread_id, incognito::memory_of(&thread_id, review, &project.id));
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
@@ -7307,11 +7306,7 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
         }
-        if let Err(error) = incognito::launch(&thread_id, &record.summary, &mut launch).and_then(|()| {
-            steps
-                .as_ref()
-                .map_or(Ok(()), |step| step.prepare_program(&mut launch.spawn))
-        }) {
+        if let Err(error) = incognito::launch(&thread_id, &record.summary, &mut launch, steps.as_deref()) {
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);

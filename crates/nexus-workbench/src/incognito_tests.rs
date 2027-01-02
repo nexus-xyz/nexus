@@ -237,6 +237,52 @@ fn holding(folder: &Path, text: &str) -> Vec<std::path::PathBuf> {
     found
 }
 
+/// A move of an upload that fails halfway, as on Windows for a file that another process holds, leaves the upload where
+/// it was sent: the cleanup deletes it there. The mark stays while a file of the session stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upload_that_does_not_move_is_deleted_where_it_was_sent() {
+    use base64::Engine;
+    let name = "private-name-5be1.txt";
+    for blocked in ["done", "about"] {
+        let bench = Bench::new();
+        let root = bench.folder.path().join("attachments");
+        let store = crate::Store::open(&bench.file()).expect("store");
+        let config = crate::Config {
+            attachments: Some(root.clone()),
+            ..crate::Config::default()
+        };
+        let workbench = Workbench::new(store, bench.host.clone(), config).expect("a start");
+        let about = crate::attachments::About {
+            name: name.into(),
+            media_type: "text/plain".into(),
+        };
+        let data = base64::engine::general_purpose::STANDARD.encode(SECRET);
+        crate::attachments::append(&root, crate::attachments::NO_SESSION, "u1", &data, true, &about).expect("sent");
+        let id = format!("t_{blocked}");
+        // A folder where the moved file would go: its move fails.
+        let blocker = root.join(".uploads").join(format!("{id}.u1.{blocked}"));
+        std::fs::create_dir_all(blocker.join("held")).expect("a blocker");
+
+        let begun = Begun::new(&workbench, &id).expect("marked");
+        assert!(take_upload(&workbench.store(), &root, &id, "u1").is_err(), "{blocked}");
+        drop(begun);
+        for private in [SECRET, name] {
+            let left = holding(bench.folder.path(), private);
+            assert_eq!(left, Vec::<std::path::PathBuf>::new(), "{blocked}: {private}");
+        }
+        assert_eq!(
+            workbench.store().incognito_sessions().expect("read"),
+            std::slice::from_ref(&id)
+        );
+
+        std::fs::remove_dir_all(&blocker).expect("unblocked");
+        recover(&workbench.store(), Some(&root)).expect("the next start");
+        assert!(workbench.store().incognito_sessions().expect("read").is_empty());
+        assert!(workbench.store().incognito_uploads(&id).expect("read").is_empty());
+    }
+}
+
 /// The copy that a layout step takes at the next start comes before that start deletes what a crash left.
 #[tokio::test]
 async fn a_copy_before_a_layout_step_keeps_no_incognito_session_that_a_crash_left() {

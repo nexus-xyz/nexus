@@ -11,9 +11,13 @@ pub(super) const STEP: Step = Step {
     min_writer: 1,
     only_adds: true,
     // `deleted`: its rows and files are gone, but the write-ahead log may still hold the rows.
+    // `incognito_uploads`: the uploads that a session takes, noted before they move, so a move that fails halfway
+    // still finds them where they were sent.
     run: |db| {
         db.execute_batch(
-            "create table incognito_sessions (thread_id text primary key, deleted integer not null default 0);",
+            "create table incognito_sessions (thread_id text primary key, deleted integer not null default 0);
+             create table incognito_uploads (thread_id text not null, upload_id text not null,
+                                             primary key (thread_id, upload_id));",
         )
     },
 };
@@ -98,6 +102,31 @@ impl Store {
         Ok(ids)
     }
 
+    /// Notes that incognito session `id` takes upload `upload`, before the upload moves.
+    pub(crate) fn note_incognito_upload(&self, id: &str, upload: &str) -> Result<()> {
+        self.db
+            .execute(
+                "insert or ignore into incognito_uploads (thread_id, upload_id) values (?1, ?2)",
+                params![id, upload],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// The uploads that incognito session `id` took, or tried to.
+    pub(crate) fn incognito_uploads(&self, id: &str) -> Result<Vec<String>> {
+        let mut query = self
+            .db
+            .prepare_cached("select upload_id from incognito_uploads where thread_id = ?1")
+            .map_err(sql)?;
+        let ids = query
+            .query_map([id], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(sql)?;
+        Ok(ids)
+    }
+
     /// Whether session `id` is incognito. Its messages then stay out of search: FTS5 keeps deleted text in its pages.
     pub(super) fn holds_incognito(&self, id: &str) -> bool {
         self.db
@@ -121,6 +150,12 @@ impl Store {
                 params![id, files_gone],
             )
             .map_err(sql)?;
+        // Its uploads are noted until they are gone, as its mark is.
+        if files_gone {
+            self.db
+                .execute("delete from incognito_uploads where thread_id = ?1", [id])
+                .map_err(sql)?;
+        }
         if let Err(error) = self.truncate_log() {
             eprintln!("nexus-workbench: {id}: the incognito session's pages wait for the next try: {error}");
             return Ok(());
