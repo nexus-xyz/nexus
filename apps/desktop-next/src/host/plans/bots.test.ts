@@ -31,7 +31,10 @@ let asked: { body: Record<string, unknown>; key: string }[]
 let reads: string[]
 let given: string[]
 let logins: object | undefined
+/** What a read of the sign-ins answers. Undefined: the server has no such call. */
+let signIns: Error | undefined
 beforeEach(() => {
+  signIns = undefined
   bots = [{ id: 'bot_1', agent: 'claude-code', ownerKind: 'person', pays: 'plan', runsOn: 'cloud' }]
   runs = []
   answers = []
@@ -50,6 +53,7 @@ async function app({ connected = true, agents = [] as AgentStatus[], keys = memo
         if (logins instanceof Error) throw logins
         return logins
       }
+      if (path.startsWith('/v1/bots/plan/sign-ins') && signIns) throw signIns
       if (path === '/v1/bots') return { bots }
       if (path.includes('/runs')) return { runs }
       if (path === '/v1/cloud/machines') return { machines: ['cs_1', 'cs_2', 'cs_3'].map((id) => ({ id: id.replace('cs_', 'cm_'), sessionId: id, state: 'ready', hostOnline: true })) }
@@ -106,6 +110,14 @@ it('a run that waits for the computer already: the budget pays no more, so this 
   runs = [{ id: 'r', status: 'queued', reason: { code: 'waiting_for_computer' } }]
   answers = [started('cs_1')]
   await plans.bots.look()
+  await vi.waitFor(() => expect(given).toEqual(['cm_1']))
+})
+it('a read of the sign-ins that fails still lets the runs that wait be started', async () => {
+  const { plans } = await app()
+  signIns = new GatewayError('down', 503, 'unavailable', null)
+  answers = [started('cs_1')]
+  await plans.bots.start(true)
+  expect(reads).toContain('/v1/bots/plan/sign-ins?nexusChats=true')
   await vi.waitFor(() => expect(given).toEqual(['cm_1']))
 })
 it('a claim without an answer is asked again with the same key, and a refused one with another', async () => {
