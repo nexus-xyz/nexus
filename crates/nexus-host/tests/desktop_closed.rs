@@ -15,6 +15,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "desktop_closed/incognito.rs"]
+mod incognito;
 #[path = "desktop_closed/keeps_nothing.rs"]
 mod keeps_nothing;
 #[path = "desktop_closed/shells.rs"]

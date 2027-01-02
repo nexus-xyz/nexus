@@ -439,10 +439,10 @@ pub(crate) fn allow_for_session(workbench: &Workbench, session: &str, site: &Sit
 }
 
 /// "Always allow in this project" for `site`, in the project of session `session`. A session with no project keeps it
-/// for the session.
+/// for the session, and so does an incognito session: the project's list outlives it.
 pub(crate) fn allow_for_project(workbench: &Workbench, session: &str, site: &Site) -> Result<()> {
     let record = workbench.record(session)?;
-    if record.summary.project_id.is_empty() {
+    if record.summary.project_id.is_empty() || crate::incognito::is(session) {
         return allow_for_session(workbench, session, site);
     }
     let (scope, identity, project) = project_key(workbench, &record);

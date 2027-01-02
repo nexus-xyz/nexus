@@ -101,6 +101,7 @@ mod reach;
 
 #[path = "store/command_answers.rs"]
 mod command_answers;
+pub(crate) use command_answers::KEEP_MS as COMMAND_KEEP_MS;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 

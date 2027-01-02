@@ -3,11 +3,47 @@
 //!
 //! The answers are in the store, so a key also outlives this process. A message is logged with its key in one
 //! transaction ([`crate::send_once`]), so it does not go twice even when the process ends before it answers.
+//!
+//! An answer about an incognito session stays in memory only ([`Private`]): it can hold the session's title or
+//! message, and the session ends with the process anyway. It goes when the session does.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{Result, Workbench, now_ms};
+
+/// An answer kept in memory: its call, its answer, when, and the incognito sessions it is about.
+struct Private {
+    call: String,
+    answer: String,
+    at: i64,
+    sessions: Vec<String>,
+}
+
+/// The answers about incognito sessions, by key.
+static PRIVATE: LazyLock<Mutex<HashMap<String, Private>>> = LazyLock::new(Mutex::default);
+
+fn private() -> std::sync::MutexGuard<'static, HashMap<String, Private>> {
+    PRIVATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Forgets every answer about incognito session `id`, as it is deleted.
+pub(crate) fn forget_incognito(id: &str) {
+    private().retain(|_, kept| !kept.sessions.iter().any(|session| session == id));
+}
+
+/// The incognito sessions that `value` names anywhere, added to `into`.
+fn incognito_in(value: &Value, into: &mut Vec<String>) {
+    match value {
+        Value::String(text) if crate::incognito::is(text) && !into.contains(text) => into.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| incognito_in(item, into)),
+        Value::Object(fields) => fields.values().for_each(|field| incognito_in(field, into)),
+        _ => {}
+    }
+}
 
 /// What a command's key says.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +87,7 @@ impl Workbench {
         let call = hex(&format!("{name}\n{}", in_order(&Value::Object(args.clone()))));
         let gate = self.creation_gate(&format!("command\n{key}"));
         let _one = gate.lock().await;
-        let kept = self.store().command_answer(&key, now_ms())?;
+        let kept = self.kept_answer(&key, now_ms())?;
         if let Some((first, answer)) = kept {
             if first != call {
                 return Ok(Kept::Reused);
@@ -60,9 +96,32 @@ impl Workbench {
                 serde_json::from_str(&answer).map_err(|error| error.to_string())?,
             ));
         }
+        // Before it runs: a delete forgets the session.
+        let args = Value::Object(args.clone());
+        let mut sessions = Vec::new();
+        incognito_in(&args, &mut sessions);
         let (answer, keep) = run.await;
+        incognito_in(&answer, &mut sessions);
+        let starts_incognito = args.get("incognito") == Some(&Value::Bool(true));
+        // It deleted the incognito sessions it named: nothing of them is kept, this answer neither.
+        let deleted = !sessions.is_empty() && !sessions.iter().any(|id| crate::incognito::is(id));
+        let incognito = starts_incognito || !sessions.is_empty();
         // The command ran, so its answer goes out even when it cannot be kept.
-        if keep
+        if keep && incognito && !deleted {
+            let (call, text, at) = (call, answer.to_string(), now_ms());
+            let mut kept = private();
+            kept.retain(|_, each| each.at >= at - crate::store::COMMAND_KEEP_MS);
+            kept.insert(
+                key,
+                Private {
+                    call,
+                    answer: text,
+                    at,
+                    sessions,
+                },
+            );
+        } else if keep
+            && !incognito
             && let Err(error) = self
                 .store()
                 .keep_command_answer(&key, &call, &answer.to_string(), now_ms())
@@ -70,5 +129,14 @@ impl Workbench {
             eprintln!("nexus-workbench: the answer of a command was not kept: {error}");
         }
         Ok(Kept::Answer(answer))
+    }
+
+    /// The call that came with `key`, and its answer: from memory for an incognito session, else from the store.
+    fn kept_answer(&self, key: &str, now: i64) -> Result<Option<(String, String)>> {
+        let fresh = |kept: &Private| kept.at >= now - crate::store::COMMAND_KEEP_MS;
+        if let Some(kept) = private().get(key).filter(|kept| fresh(kept)) {
+            return Ok(Some((kept.call.clone(), kept.answer.clone())));
+        }
+        self.store().command_answer(key, now)
     }
 }

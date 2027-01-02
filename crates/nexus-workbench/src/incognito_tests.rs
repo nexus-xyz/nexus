@@ -266,6 +266,40 @@ async fn an_incognito_session_is_not_copied() {
 }
 
 #[tokio::test]
+async fn a_commands_answer_about_an_incognito_session_stays_in_memory_until_its_delete() {
+    use crate::command_answers::Kept;
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let id = incognito_session(&workbench, &project).await;
+    let title = "renamed-3e7a1b-incognito";
+    let args = serde_json::json!({ "session": id, "title": title });
+    let args = args.as_object().expect("arguments");
+    let answer = serde_json::json!({ "row": { "id": id, "title": title } });
+    let rename = || async { (answer.clone(), true) };
+
+    let first = workbench
+        .command_once("updateSession", args, "rename-1", rename())
+        .await;
+    assert_eq!(first.expect("answer"), Kept::Answer(answer.clone()));
+    let again = async { panic!("a repeat does not run") };
+    let repeat = workbench.command_once("updateSession", args, "rename-1", again).await;
+    assert_eq!(repeat.expect("answer"), Kept::Answer(answer.clone()));
+    assert!(!on_disk(&bench.file(), title));
+
+    workbench.delete_thread(&id).await.expect("deleted");
+    let gone = serde_json::json!({ "error": "no such session" });
+    let after = workbench
+        .command_once("updateSession", args, "rename-1", async { (gone.clone(), true) })
+        .await;
+    assert_eq!(
+        after.expect("ran again"),
+        Kept::Answer(gone),
+        "the delete forgot the answer"
+    );
+    assert!(!on_disk(&bench.file(), title));
+}
+
+#[tokio::test]
 async fn a_failed_start_leaves_no_mark() {
     let bench = Bench::new();
     let (workbench, _) = bench.open();

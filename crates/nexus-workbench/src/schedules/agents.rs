@@ -55,6 +55,10 @@ impl Workbench {
     /// The schedule starts off. It runs once the person turns it on: in Settings, or with Turn on on the card
     /// [`Self::request_schedule_enable`] shows.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
+        // A schedule keeps its title and prompt after the session.
+        if crate::incognito::is(caller) {
+            return Err(OrchError::new(OrchCode::BadInput, crate::incognito::NO_SCHEDULE));
+        }
         let mut record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;

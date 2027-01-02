@@ -427,8 +427,12 @@ impl Workbench {
         self.inner.hooks.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Runs the hooks that match `fire`, off this thread. Cheap when there is no source.
+    /// Runs the hooks that match `fire`, off this thread. Cheap when there is no source. An incognito session runs
+    /// none: a hook gets its title and folder, and its run and output stay in the store after the session.
     pub fn fire_hooks(&self, fire: Fire) {
+        if crate::incognito::is(&fire.thread_id) {
+            return;
+        }
         let Some(source) = self.hook_source() else {
             return;
         };

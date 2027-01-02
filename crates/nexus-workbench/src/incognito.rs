@@ -20,6 +20,8 @@ pub(crate) const ENDED: &str =
     "This incognito session ended, and its agent kept nothing to go on from. Start a new incognito session.";
 /// A fork, side chat or handoff of an incognito session.
 pub(crate) const NO_COPY: &str = "An incognito session can't be copied to another session.";
+/// A schedule from an incognito session.
+pub(crate) const NO_SCHEDULE: &str = "An incognito session can't schedule sessions: a schedule outlives it.";
 /// The title every incognito session has: a model never names it.
 pub(crate) const TITLE: &str = "Incognito session";
 
@@ -52,6 +54,7 @@ fn clean(store: &crate::store::Store, attachments: Option<&Path>, id: &str) -> R
         eprintln!("nexus-workbench: {id}: the next start deletes the incognito session's files: {error}");
     }
     store.delete_incognito(id, files.is_ok())?;
+    crate::command_answers::forget_incognito(id);
     sessions().remove(id);
     Ok(())
 }
