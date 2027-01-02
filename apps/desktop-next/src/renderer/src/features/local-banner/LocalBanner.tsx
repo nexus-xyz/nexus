@@ -1,5 +1,5 @@
 import { Suspense, useState } from 'react'
-import { retryLocal, takeOver, useConnection, useTakingOver } from '@/models/connection'
+import { dismissUpdate, retryLocal, takeOver, useConnection, useTakingOver, useUpdateDismissed } from '@/models/connection'
 import type { LocalState } from '@shared/contract'
 import { part } from '@/models/registry'
 import { platform } from '@/services/platform'
@@ -22,10 +22,7 @@ export function LocalBanner() {
   const { state, error, problem, update } = useConnection()
   const waiting = useTakingOver((s) => s.waiting)
   const [tries, setTries] = useState({ running: false, done: 0 })
-  // Dismissed until this update comes: a new wait after it shows the line again.
-  const waits = !!update?.waitsFor.length
-  const [dismissed, setDismissed] = useState(false)
-  if (dismissed && !waits) setDismissed(false)
+  const dismissed = useUpdateDismissed()
   if (!platform().has.localEngine) return null
   const retry = async () => {
     setTries(({ done }) => ({ running: true, done }))
@@ -35,13 +32,13 @@ export function LocalBanner() {
   const trying = tries.running || (state === 'starting' && !!problem)
   if (problem && !waiting && state !== 'ready') return <Problem problem={problem} trying={trying} again={tries.done > 0} retry={() => void retry()} />
 
-  if (update && waits && (state === 'ready' || state === 'update-waits')) {
+  if (update?.waitsFor.length && (state === 'ready' || state === 'update-waits')) {
     // With the sessions closed, the line is all that says why: it stays.
     const closed = state !== 'ready'
     if (dismissed && !closed) return null
     return (
       <Suspense>
-        <UpdateWaits update={update} closed={closed} dismiss={closed ? undefined : () => setDismissed(true)} />
+        <UpdateWaits update={update} closed={closed} dismiss={closed ? undefined : dismissUpdate} />
       </Suspense>
     )
   }
