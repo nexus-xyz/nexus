@@ -477,6 +477,10 @@ impl Workbench {
         caller_grant: &crate::orchestra::Grant,
         origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> std::result::Result<Value, OrchError> {
+        // Before the person's saved answer: its receipt would keep the key after the session.
+        if crate::incognito::is(parent) {
+            return Err(OrchError::new(OrchCode::BadInput, crate::incognito::NO_COPY));
+        }
         let grant = &caller_grant.agent_id;
         let identity = caller_grant.choice_identity.clone();
         self.allow_nexus(&self.record(parent)?, child.agent)?;

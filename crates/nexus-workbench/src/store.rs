@@ -81,6 +81,8 @@ pub use identity::UnknownThread;
 pub(crate) mod browser_sites;
 #[path = "store/deleted_copies.rs"]
 pub(crate) mod deleted_copies;
+#[path = "store/incognito.rs"]
+pub(crate) mod incognito;
 #[path = "store/layout.rs"]
 pub(crate) mod layout;
 #[path = "store/mcp_commands.rs"]
@@ -99,6 +101,7 @@ mod reach;
 
 #[path = "store/command_answers.rs"]
 mod command_answers;
+pub(crate) use command_answers::KEEP_MS as COMMAND_KEEP_MS;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
@@ -398,6 +401,8 @@ where ((json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from') i
        or (json_extract(body, '$.kind') = 'text' and json_extract(body, '$.parent') is null))
   and coalesce(json_extract(body, '$.text'), '') <> '';
 ";
+/// How long a connection waits for another's lock before it fails.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const SEARCH_EVENT: &str = "insert into events_fts (text, thread_id, seq) values (?1, ?2, ?3)";
 /// One row per session: its best-matching message (by rank), the most recently active sessions first, at most `?3`.
 /// The limit applies to sessions, so one long session with a match in every message cannot crowd the others out.
@@ -515,7 +520,7 @@ impl Target {
             Target::Memory(uri) => Connection::open_with_flags(uri, memory_flags()),
         }
         .map_err(sql)?;
-        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        db.busy_timeout(BUSY_WAIT).map_err(sql)?;
         // A reader never writes. In a shared in-memory database it also takes no table locks, so a write in progress
         // never makes it fail (a file's write-ahead log already lets readers and the writer pass each other).
         identity::install(&db)?;
@@ -1024,7 +1029,10 @@ impl Store {
         steps: &[layout::Step],
     ) -> std::result::Result<Store, layout::OpenError> {
         // Wait a moment for a lock instead of failing at once.
-        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        db.busy_timeout(BUSY_WAIT).map_err(sql)?;
+        // Every freed page is zeroed, on each write: an update of an incognito session frees pages too, and a later
+        // delete can't reach pages that are already free (`crate::incognito`). This is the only connection that writes.
+        db.pragma_update(None, "secure_delete", true).map_err(sql)?;
         let file = match &target {
             Target::File(path) => Some(path.as_path()),
             Target::Memory(_) => None,
@@ -2447,7 +2455,8 @@ impl Store {
             .map_err(sql)?
             .query_row(params![thread_id, at, body], |row| row.get(0))
             .map_err(sql)?;
-        if let Some(text) = searchable(event) {
+        // An incognito session's messages are not indexed: FTS5 keeps deleted text in its own pages.
+        if let Some(text) = searchable(event).filter(|_| !self.holds_incognito(thread_id)) {
             // The event is stored either way: a message missing from search is not worth failing the session over.
             let indexed = self
                 .db

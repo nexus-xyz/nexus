@@ -230,6 +230,9 @@ impl Workbench {
     }
 
     pub(crate) fn inherited_sync_identity(&self, source: &crate::store::ThreadRecord) -> Option<Identity> {
+        if crate::incognito::is(&source.summary.id) {
+            return None;
+        }
         let target = {
             let store = self.store();
             let current = store.thread(&source.summary.id).ok()??;

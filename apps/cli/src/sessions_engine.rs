@@ -491,6 +491,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
         branch_prefix: None,
         review: None,
         attachments: Vec::new(),
+        incognito: None,
     };
     let start = CreateSessionArgs {
         intent,

@@ -108,6 +108,7 @@ mod gone_folder;
 pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
+mod incognito;
 pub mod inline_media;
 mod input_receipts;
 pub use nexus_session_types::hidden_chars;
@@ -2959,7 +2960,7 @@ impl Workbench {
     }
 
     fn recover(&self) -> Result<()> {
-        let lost = self.store().open_sessions()?;
+        let lost = incognito::recover(&self.store(), self.attachments_root().as_deref())?;
         *self.inner.lost.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = lost;
         // A setup script that was running when Nexus closed never ends: say so, or the log shows it running for good.
         // Bound first: the store's lock must be let go before `append` takes it again.
@@ -4395,9 +4396,9 @@ impl Workbench {
         let now = now_ms();
         let record = ThreadRecord {
             summary: ThreadSummary {
-                id,
+                id: id.clone(),
                 project_id: project.id,
-                title: title_of(&mentions::plain(&new.text)),
+                title: incognito::title(&id).unwrap_or_else(|| title_of(&mentions::plain(&new.text))),
                 name: new.name,
                 agent: new.agent,
                 model: new.model.filter(|m| !m.is_empty()),
@@ -4455,7 +4456,7 @@ impl Workbench {
             scope: SessionOwner::new(scope, maker),
             fork_from: None,
             seed: None,
-            automatic_title: true,
+            automatic_title: !incognito::is(&id),
             delivered_seq: 0,
             halt: None,
         };
@@ -4478,7 +4479,7 @@ impl Workbench {
         {
             self.arm_live_result_resume(parent, &live);
         }
-        self.register_session_sync(&id, sync_identity.as_ref());
+        self.register_session_sync(&id, sync_identity.as_ref().filter(|_| !incognito::is(&id)));
         self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
         start_timing::mark("saved");
         let outcome = async {
@@ -4530,7 +4531,7 @@ impl Workbench {
         let repo = PathBuf::from(&project.path);
         let prefix = wanted.branch_prefix.unwrap_or(config.branch_prefix);
         git::check_branch_prefix(&prefix)?;
-        let made_up = branch_for(&prefix, text, id);
+        let made_up = branch_for(&prefix, incognito::named_from(id, text), id);
         let branch = wanted
             .branch
             .map(|branch| branch.trim().to_string())
@@ -4812,7 +4813,7 @@ impl Workbench {
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
-        self.store().delete_thread(thread_id)?;
+        incognito::delete(&self.store(), self.attachments_root().as_deref(), thread_id)?;
         self.forget_gateway_owner(thread_id);
         self.inner
             .host
@@ -4843,7 +4844,7 @@ impl Workbench {
         turn: Option<i64>,
         subscription: Option<ForkSubscription>,
     ) -> Result<ThreadSummary> {
-        new_session::check(self)?;
+        new_session::check(self).and_then(|()| incognito::copyable(source_id))?;
         // Capture one incarnation and its events together, before asynchronous filesystem work.
         let (source, all) = {
             let store = self.store();
@@ -6668,7 +6669,7 @@ impl Workbench {
             self.restart_rewound_conversation(&mut record, &events, seq)?;
             rewind = None;
         }
-        let resumed = record.native_started;
+        let resumed = incognito::resumed(&record)?;
         // A fork's first start goes on from the source's conversation, as a new one.
         let fork = record.fork_from.as_deref().filter(|_| !resumed);
         if let (Some(Rewind::Tell), Say::User { text, .. } | Say::Steer { text, .. }) = (&rewind, &mut first) {
@@ -6695,10 +6696,9 @@ impl Workbench {
             &events,
             &record.summary.id,
         );
-        // Shared memory follows the project's Memory choice, and a review keeps to its repository.
-        let memory_sharing = self.memory_sharing_launch(&project, review);
-        // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
-        project_memory_launch::bind_session(&thread_id, if review { "" } else { &project.id });
+        // The project's shared and synced memory (project_memory_launch.rs). A review keeps to its repository.
+        let memory_sharing = incognito::sharing(&thread_id, self.memory_sharing_launch(&project, review));
+        project_memory_launch::bind_session(&thread_id, incognito::memory_of(&thread_id, review, &project.id));
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let instruction_channel = harness::harness(record.summary.agent).instructions();
@@ -6706,7 +6706,7 @@ impl Workbench {
         let memory = startup_memory::LaunchMemory::new(
             instruction_channel,
             record.summary.agent,
-            config.memory.as_ref(),
+            config.memory.as_ref().filter(|_| !incognito::is(&thread_id)),
             Path::new(&folder),
             memory_sharing,
         );
@@ -6803,6 +6803,7 @@ impl Workbench {
             instructions: instructions.as_deref(),
             prompt: prompt.as_deref(),
             name: record.summary.name.as_deref(),
+            incognito: incognito::is(&thread_id),
         };
         let agent = record.summary.agent;
         let is_agy = agent == SessionAgent::Antigravity;
@@ -7309,9 +7310,7 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
                 .await;
         }
-        if let Some(step) = &steps
-            && let Err(error) = step.prepare_program(&mut launch.spawn)
-        {
+        if let Err(error) = incognito::launch(&thread_id, &record.summary, &mut launch, steps.as_deref()) {
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);
@@ -7518,12 +7517,8 @@ impl Workbench {
             None => None,
         };
         // Claude Code's transcript, put back where it will look when it is elsewhere ([`claude_transcripts`]).
-        if agent == SessionAgent::Claude {
-            let place = claude_transcripts::Place::of(&launch.spawn.env, &launch.spawn.cwd);
-            if let Some(place) = place.clone().filter(|_| resumed || fork.is_some()) {
-                self.restore_transcript(&thread_id, place, fork.unwrap_or(&record.native_id))
-                    .await;
-            }
+        let restore = (resumed || fork.is_some()).then(|| fork.unwrap_or(&record.native_id));
+        if let Some(place) = self.claude_transcript(&thread_id, agent, &launch.spawn, restore).await {
             live.state().transcript = place;
         }
         if let Some(local) = &launch.local_provider {

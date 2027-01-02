@@ -155,6 +155,7 @@ fn refusing_vibes_default_keeps_the_paired_thinking_level() {
         instructions: None,
         prompt: None,
         name: None,
+        incognito: false,
     };
     let protocol = nexus_agents::Vibe.protocol(&start);
     let (mut live, _input) = crate::test_live::live_in(protocol, "scope-a");

@@ -43,6 +43,7 @@ fn start() -> Start<'static> {
         instructions: None,
         prompt: None,
         name: None,
+        incognito: false,
     }
 }
 

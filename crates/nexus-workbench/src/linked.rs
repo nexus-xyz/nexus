@@ -872,6 +872,10 @@ impl Workbench {
         if matches!(starter, Starter::Agent(_)) {
             self.allow_nexus(&parent, child.agent)?;
         }
+        // A subsession would get a copy of its work and keep a history of its own.
+        if crate::incognito::is(parent_id) {
+            return refuse(OrchCode::BadInput, crate::incognito::NO_COPY);
+        }
         // Its background sub-agents call between its turns too, and a halt holds them as well (U7).
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);

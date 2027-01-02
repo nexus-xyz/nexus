@@ -147,6 +147,9 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(caller_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        if crate::incognito::is(caller_id) {
+            return refuse(OrchCode::BadInput, crate::incognito::NO_COPY);
+        }
         let c = &caller.summary;
         if !c.orchestration {
             return refuse(

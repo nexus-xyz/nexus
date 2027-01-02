@@ -317,8 +317,9 @@ impl Api {
             return Ok(());
         }
         let root = self.attachments_root()?;
+        let store = self.workbench().store();
         for id in ids {
-            attachments::take_unowned(&root, session, id)
+            crate::incognito::take_upload(&store, &root, session, id)
                 .map_err(|_| Refusal::Argument("attachments", format!("There is no upload {id}.")))?;
         }
         Ok(())

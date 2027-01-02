@@ -647,6 +647,9 @@ pub struct Start<'a> {
     pub prompt: Option<&'a str>,
     /// The session's name (session_name.rs), which Claude Code gets as `--name`; None: no name.
     pub name: Option<&'a str>,
+    /// An incognito session ([`crate::incognito`]): the agent's own store keeps no conversation. Codex starts its
+    /// thread `ephemeral`.
+    pub incognito: bool,
 }
 
 /// The agent's own arguments for one run. `sandbox`: Antigravity's Sandbox switch ([`crate::Host::antigravity_sandbox`]),
@@ -821,6 +824,7 @@ mod tests {
                 instructions: None,
                 prompt: None,
                 name: None,
+                incognito: false,
             };
             for sandbox in [true, false] {
                 for auto in [None, Some(true), Some(false)] {
@@ -858,6 +862,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         };
         assert!(!args(SessionAgent::Claude, &start, false, None).contains(&"--settings".to_string()));
         start.fast = true;
@@ -1124,6 +1129,7 @@ mod tests {
                     instructions: Some(&file),
                     prompt: None,
                     name: Some("orchestrator"),
+                    incognito: false,
                 };
                 let mut spawn = crate::process::Spawn {
                     program: std::path::PathBuf::from(format!("C:\\npm\\{}.cmd", agent.as_str())),

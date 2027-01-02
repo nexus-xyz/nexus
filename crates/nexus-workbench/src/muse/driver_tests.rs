@@ -45,6 +45,7 @@ fn start(mode: PermissionMode, resume: bool) -> Start<'static> {
         instructions: None,
         prompt: None,
         name: None,
+        incognito: false,
     }
 }
 

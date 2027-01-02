@@ -389,6 +389,7 @@ mod tests {
                     instructions: None,
                     prompt: None,
                     name: None,
+                    incognito: false,
                 },
             );
             let outputs = protocol.say(Say::Inspect {

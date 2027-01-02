@@ -16,7 +16,7 @@ create index if not exists command_answers_at on command_answers (at);
 ";
 
 /// How long the protocol keeps a key.
-const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Store {
     /// The call that came with `key`, and its answer. A key older than [`KEEP_MS`] is a new one.

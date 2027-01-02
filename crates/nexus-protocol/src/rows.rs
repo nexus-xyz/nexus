@@ -88,6 +88,9 @@ pub struct SessionRow {
     /// More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Box<SessionDetails>>,
+    /// It started with `incognito`: the server keeps nothing of it after it closes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incognito: bool,
 }
 
 /// Where people put a session in their lists. It belongs to the session, so every person and device sees the same.

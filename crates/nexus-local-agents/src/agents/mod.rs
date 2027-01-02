@@ -163,6 +163,14 @@ pub trait LocalAgentT: Sync {
     fn tool_wait_limit(&self) -> Option<Duration> {
         None
     }
+
+    /// Changes one run so that it keeps no history, transcript or telemetry of its own
+    /// ([`crate::incognito::incognito`]). An error, the default: it cannot, the run is as it was, and the error ends a
+    /// sentence that starts with the agent's name.
+    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> Result<(), &'static str> {
+        let _ = run;
+        Err(crate::incognito::CANNOT)
+    }
 }
 
 /// `agent`'s [`LocalAgentT`].

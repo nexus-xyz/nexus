@@ -145,8 +145,20 @@ impl Api {
             Some(project) => project,
             None => self.no_project().await?.id,
         };
-        self.take_uploads(&session, &intent.attachments)?;
-        let (images, files) = self.attached(&session, &intent.attachments)?;
+        // Marked before the session exists, so it never binds to sync or memory. Unmarked if it does not start.
+        let mut incognito = None;
+        if intent.incognito == Some(true) && !bound {
+            let own_login = via == Via::Subscription && provider.is_none();
+            crate::incognito::admits(agent, own_login)?;
+            incognito = Some(crate::incognito::Begun::new(self.workbench(), &session)?);
+        }
+        // A retry finds the session its key made, which took the uploads already: an incognito one moved them.
+        let (images, files) = if bound {
+            (Vec::new(), Vec::new())
+        } else {
+            self.take_uploads(&session, &intent.attachments)?;
+            self.attached(&session, &intent.attachments)?
+        };
         let made = self
             .thread_create_on_account(
                 CreateArgs {
@@ -178,6 +190,9 @@ impl Api {
                 named.as_ref(),
             )
             .await?;
+        if let Some(begun) = incognito {
+            begun.keep();
+        }
         self.check_named(&made.id, named.as_ref())?;
         start.plan_account = Some(self.bound_account(&made.id, start.plan_account)?);
         let messages = self.workbench().reader().person_messages(&made.id)?;

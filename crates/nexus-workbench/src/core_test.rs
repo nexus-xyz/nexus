@@ -116,6 +116,7 @@ impl Workbench {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         };
         // A test plays every agent with Claude's lines. What the agent can do is its own.
         let protocol = driver::protocol(SessionAgent::Claude, &start);

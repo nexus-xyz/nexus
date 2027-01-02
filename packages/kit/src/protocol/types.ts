@@ -773,6 +773,12 @@ export type CreateSessionArgs = {
   /** Attachments from `uploadAttachment`. */
   attachments?: string[];
   /**
+   * Keep nothing of the session after it closes. It does not sync, reads and writes no shared memory, exports no
+   * usage, and its agent keeps no history of its own. The server deletes it when it closes, and at its next start.
+   * It cannot go on after its agent ends. Only for a server with the `incognito` feature: another one ignores it.
+   */
+  incognito?: boolean | null;
+  /**
    * The `account` of the start that the person saw. When another account is signed in now, the server starts
    * nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
    */
@@ -966,7 +972,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "video" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "projectFiles" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "planAttachments" | "ownKey" | "nexusGoesOn" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | "sessionDirectory" | "signIn" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "video" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "projectFiles" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "planAttachments" | "ownKey" | "nexusGoesOn" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | "sessionDirectory" | "signIn" | "incognito" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -3268,6 +3274,8 @@ export type SessionRow = {
   customAgent?: SessionCustomAgent | null;
   /** More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it. */
   details?: SessionDetails | null;
+  /** It started with `incognito`: the server keeps nothing of it after it closes. */
+  incognito?: boolean;
 };
 
 /**
@@ -3588,6 +3596,12 @@ export type StartIntent = {
   review?: string | null;
   /** Attachments from `uploadAttachment`. */
   attachments?: string[];
+  /**
+   * Keep nothing of the session after it closes. It does not sync, reads and writes no shared memory, exports no
+   * usage, and its agent keeps no history of its own. The server deletes it when it closes, and at its next start.
+   * It cannot go on after its agent ends. Only for a server with the `incognito` feature: another one ignores it.
+   */
+  incognito?: boolean | null;
 };
 
 export type StartPlace = "computer" | "cloud" | "agent" | (string & {});

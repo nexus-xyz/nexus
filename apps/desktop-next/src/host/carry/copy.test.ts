@@ -203,12 +203,22 @@ it('from an installed app of layout 1, names the people that its next version wo
 })
 
 it('a layout from after this app comes only when it says that this app may read it', () => {
-  old(FIRST + layout(6, 6))
+  old(FIRST + layout(7, 7))
   session('one')
   expect(() => carry(from, to, { spare: 0 })).toThrow(UnknownStore)
   expect(inside(to, (db) => db.prepare("select name from sqlite_master where type = 'table'").all())).toEqual([])
-  old(layout(6, 5))
-  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 6 })
+  old(layout(7, 6))
+  expect(carry(from, to, { spare: 0 })).toMatchObject({ added: 1, newer: 7 })
+})
+
+it('an incognito session never comes over', () => {
+  old(FIRST + 'create table incognito_sessions (thread_id text primary key, deleted integer not null default 0);')
+  session('kept')
+  session('private')
+  inside(from, (db) => db.prepare('insert into incognito_sessions (thread_id) values (?)').run('private'))
+  bring()
+  const here = (id: string) => inside(to, (db) => !!db.prepare('select 1 from threads where id = ?').get(idHere(id)))
+  expect([here('kept'), here('private')]).toEqual([true, false])
 })
 
 it('a session that the key pays for until the plan resets comes over as the plan’s', () => {

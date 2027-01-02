@@ -132,6 +132,7 @@ fn row(record: ThreadRecord, around: Around, place: &Place, no_projects: &[Strin
     let summary = record.summary;
     let busy = summary.status.busy();
     SessionRow {
+        incognito: crate::incognito::is(&summary.id),
         id: summary.id,
         kind: SessionKind::Code,
         title: summary.title,
