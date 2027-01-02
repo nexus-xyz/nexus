@@ -98,22 +98,6 @@ export default {
       await page.getByRole('button', { name: 'Return Files' }).waitFor()
     },
   },
-  /** The pull request in the Agents tab: what is wrong with it, telling the agent, and the watch. */
-  pull: {
-    ...at,
-    size: [1400, 900],
-    run: async (page) => {
-      await show(page)
-      await page.getByRole('tab', { name: /^Agents|^Overview/ }).click()
-      const section = page.getByRole('region', { name: 'Pull request' })
-      await section.getByText('sam requested changes').waitFor()
-      await section.getByRole('button', { name: /passed or skipped/ }).click()
-      await section.getByRole('switch', { name: 'Watch this pull request' }).click()
-      await section.getByRole('switch', { name: 'Watch this pull request' }).click()
-      await section.getByRole('button', { name: 'Send to agent' }).click()
-      await page.getByText(/Fix pull request #12/).first().waitFor()
-    },
-  },
   /** Too narrow for names: icons that say their name. */
   compact: {
     ...at,

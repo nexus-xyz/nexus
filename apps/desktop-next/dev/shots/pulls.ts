@@ -116,6 +116,20 @@ export default {
       await threads.getByText('It is now.').waitFor()
       await threads.getByRole('button', { name: 'Resolve', exact: true }).click()
       await page.getByRole('region', { name: 'Review comments: 0 open of 1' }).waitFor()
+      if (await page.getByRole('switch').count()) throw new Error('A cloud session offers a watch that it does not have')
+    },
+  },
+  /** On this computer the page has the watch, and telling the agent by itself. */
+  watch: {
+    world: 'workbench',
+    path: '/session/cs_bench/pull/12',
+    size: [1400, 900],
+    run: async (page) => {
+      const section = page.getByRole('region', { name: 'Watch', exact: true })
+      await section.getByRole('switch', { name: 'Watch this pull request' }).click()
+      await section.getByRole('switch', { name: 'Watch this pull request' }).click()
+      await section.getByRole('switch', { name: 'Send automatically' }).click()
+      if (!(await section.getByRole('switch', { name: 'Send automatically' }).isChecked())) throw new Error('"Send automatically" did not stay on')
     },
   },
   /** Not the session's: never its latest one under another number. */
