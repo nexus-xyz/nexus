@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BotsNews } from '@shared/botNews'
 import { readBot, readRun } from '@shared/rest/bots/calls'
 import type { Bot, NewBotProposal, Proposal, Run } from '@shared/rest/bots'
-import { BotWatch, type BotReads, QUIET_MS, READS_PER_LOOK, REST_MS, TICK_MS } from './botWatch'
+import { BotWatch, type BotReads, IDLE_MS, MADE_MS, QUIET_MS, READS_PER_LOOK, REST_MS, TICK_MS, WAIT_MS } from './botWatch'
 
 const bot = (id: string, over: object = {}) => readBot({ id, name: `Bot ${id}`, kind: 'custom', ownerKind: 'person', ...over })!
 const run = (id: string, status: string, over: object = {}) => readRun({ id, status, ...over })!
@@ -61,9 +61,48 @@ describe('the watch of the bots', () => {
     })
     await one.look()
     broken = true
-    state.at += TICK_MS
+    state.at += MADE_MS
     await one.look()
     expect(one.now().bots[0]!.asks.map(({ id }) => id)).toEqual(['run:r1', 'new:n1'])
+  })
+
+  it('looks often only while a bot works, and reads the list and the new bots seldom while none does', async () => {
+    let status = 'done'
+    const list = vi.fn(async () => [bot('a')])
+    const newProposals = vi.fn(async () => [])
+    const { one, state } = watch({ list, runs: async () => [run('r1', status)], newProposals })
+    await one.look()
+    expect(state.waits.at(-1)).toBe(IDLE_MS)
+    state.at += IDLE_MS - 1
+    await one.look()
+    expect([list.mock.calls.length, newProposals.mock.calls.length]).toEqual([1, 1])
+    status = 'needs_decision'
+    state.at += QUIET_MS
+    await one.look()
+    expect(state.waits.at(-1)).toBe(WAIT_MS)
+    status = 'running'
+    state.at += WAIT_MS
+    await one.look()
+    expect(state.waits.at(-1)).toBe(TICK_MS)
+    state.at += TICK_MS
+    await one.look()
+    expect(newProposals).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes what a window read in place of its own read, and tells it at once', async () => {
+    const list = vi.fn(async () => [bot('a')])
+    const runs = vi.fn(async () => [run('r1', 'done')])
+    const { one, state, told } = watch({ list, runs })
+    await one.look()
+    state.at += IDLE_MS
+    one.heard('bots.list', undefined, [bot('a'), bot('b')])
+    one.heard('bots.runs', { bot: 'b', limit: 5 }, { runs: [run('r2', 'needs_decision', { outcomeLine: 'Ship it?' })] })
+    one.heard('bots.runs', { bot: 'a', limit: 5, before: 'x' }, { runs: [run('old', 'needs_decision')] })
+    expect(told.at(-1)!.bots.map(({ id, status }) => `${id} ${status}`)).toEqual(['a idle', 'b you'])
+    list.mockClear()
+    runs.mockClear()
+    await one.look()
+    expect([list.mock.calls.length, runs.mock.calls.length]).toEqual([0, 0])
   })
 
   it('reads a bot that works or waits each time, and a quiet one seldom', async () => {
@@ -105,7 +144,7 @@ describe('the watch of the bots', () => {
     expect(told.at(-1)).toEqual({ loaded: true, bots: [] })
     answer = undefined
     await one.look()
-    expect(state.waits.at(-1)).toBe(TICK_MS)
+    expect(state.waits.at(-1)).toBe(IDLE_MS)
   })
 
   it('forgets the person before at once, and tells nothing of a look that was theirs', async () => {
