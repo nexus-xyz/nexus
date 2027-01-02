@@ -123,6 +123,10 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     hubs.cloud.olderMachines = new Set(world.olderMachines)
     hubs.cloud.unread = new Set(world.unread)
     if (world.planAttachments) hubs.cloud.adds = ['planAttachments']
+    if (world.directory) {
+      hubs.local.adds = ['sessionDirectory']
+      hubs.local.directory = world.directory
+    }
     if (world.startStep !== undefined) world.startsInCloud = (start) => hubs.cloud.starts(start)
     return {
       world,

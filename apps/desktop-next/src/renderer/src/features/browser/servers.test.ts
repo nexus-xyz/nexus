@@ -11,6 +11,14 @@ it('finds the servers that the agent started, newest first', () => {
 it('names each one once, and finds those of sub-agents', () => {
   expect(serversIn([tool('http://localhost:1'), tool('done', [tool('http://127.0.0.1:1/'), text('see (http://localhost:2/a?b=c)')])])).toEqual(['http://localhost:2/a?b=c', 'http://localhost:1'])
 })
+it('finds what a sub-agent writes while it writes, when each draw makes new rows around the same ones', () => {
+  const started = tool('http://localhost:1')
+  const parent = tool('done', [text('starting')])
+  expect(serversIn([started, parent])).toEqual(['http://localhost:1'])
+  const writing = { ...parent, children: [...(parent.kind === 'tool' ? parent.children : []), text('on http://localhost:2')] } as Row
+  expect(serversIn([started, writing])).toEqual(['http://localhost:2', 'http://localhost:1'])
+  expect(serversIn([started, parent])).toEqual(['http://localhost:1'])
+})
 it('does not read what the person wrote, or other hosts', () => {
   expect(serversIn([{ kind: 'user', key: 'u', text: 'open http://localhost:9', images: [] }, text('https://example.com and http://localhost.example.com:3')])).toEqual([])
 })

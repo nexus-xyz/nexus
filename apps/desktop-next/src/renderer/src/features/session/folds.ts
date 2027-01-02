@@ -61,8 +61,19 @@ const nameOf = ({ name }: ToolRow) => (/^(mcp__nexus_app__)?terminal_run$/.test(
 /** A question that is over shows what was asked and answered. The shared rule hides the call: the card asks it. */
 const isAnswered = (row: ToolRow) => row.name === 'AskUserQuestion' && row.state !== 'waiting' && (row.answer !== undefined || row.state !== 'running')
 
-/** A row as the shared rules read it. */
+// The transcript folds again on each draw while a sub-agent streams, over every row. A row does not change, so what the
+// rules read of it is kept with it.
+const reads = new WeakMap<Row, TranscriptRow>()
 function read(row: Row): TranscriptRow {
+  const had = reads.get(row)
+  if (had) return had
+  const fresh = readRow(row)
+  reads.set(row, fresh)
+  return fresh
+}
+
+/** A row as the shared rules read it. */
+function readRow(row: Row): TranscriptRow {
   if (row.kind === 'thinking') return { kind: 'thought' }
   if (row.kind === 'user' || row.kind === 'inbox') return { kind: 'message' }
   // The worktree's setup, a call that started a subsession and one that published a page have cards of their own.
@@ -162,16 +173,28 @@ const isAgent = (row: Row | undefined): row is ToolRow => row?.kind === 'tool' &
 /** The card of `rows`. `live`: the agent has not gone on to something else. */
 export function stepsOf(rows: readonly StepRow[], { open, shut, all }: Opened, live: boolean): Steps {
   const key = `card:${rows[0]!.key}`
-  const calls = rows.filter((row): row is ToolRow => row.kind === 'tool')
   return {
     kind: 'steps', key, rows, live,
-    label: labelOf(rows, live),
-    marks: marksOf((calls.every((row) => aboutOf(row).own) ? calls : calls.filter((row) => !aboutOf(row).own)).map(aboutOf)),
+    ...said(rows, live),
     open: !shut.has(key) && (live || open.has(key)),
     from: all.has(key) ? 0 : firstShown(rows),
+  }
+}
+
+/** What a card says of its rows. Folding again makes the same cards of the same rows, so it is kept by the card's first row. */
+const cards = new WeakMap<StepRow, { rows: readonly StepRow[]; live: boolean; said: Pick<Steps, 'label' | 'marks' | 'failed' | 'bad'> }>()
+function said(rows: readonly StepRow[], live: boolean): Pick<Steps, 'label' | 'marks' | 'failed' | 'bad'> {
+  const had = cards.get(rows[0]!)
+  if (had && had.live === live && sameList(had.rows, rows)) return had.said
+  const calls = rows.filter((row): row is ToolRow => row.kind === 'tool')
+  const fresh = {
+    label: labelOf(rows, live),
+    marks: marksOf((calls.every((row) => aboutOf(row).own) ? calls : calls.filter((row) => !aboutOf(row).own)).map(aboutOf)),
     failed: calls.filter(({ state }) => state === 'failed').length,
     bad: calls.some(isBad),
   }
+  cards.set(rows[0]!, { rows, live, said: fresh })
+  return fresh
 }
 
 export function fold(rows: readonly Row[], opened: Opened, busy: boolean): Item[] {

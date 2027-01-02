@@ -76,7 +76,8 @@ open_enum! {
 
 open_enum! {
     /// An optional part of the protocol. Servers offer `sessions`, `account` and `actions`.
-    /// Apps offer the screen work they can do for the engine: `browser`, `video`, `secret`, `window` and `consent`.
+    /// Apps offer the screen work they can do for the engine: `browser`, `video`, `secret`, `window`, `consent` and
+    /// `signIn`.
     pub enum Feature {
         Sessions = "sessions",
         Account = "account",
@@ -140,6 +141,11 @@ open_enum! {
         EngineUpdate = "engineUpdate",
         SessionsByPerson = "sessionsByPerson",
         SchedulesByPerson = "schedulesByPerson",
+        SessionDirectory = "sessionDirectory",
+        /// The app opens a page that a command on the engine's machine asks for, such as a sign-in, in a tab of the
+        /// session that only the person uses, and catches the page's return to a loopback address of the machine. The
+        /// request is an open prompt of the session, also when its agent is not running.
+        SignIn = "signIn",
     }
 }
 

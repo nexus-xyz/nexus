@@ -93,6 +93,8 @@ Environment=NEXUS_HOST_DIR=%h/.nexus/host
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=DISABLE_AUTOUPDATER=1
 Environment=PLAYWRIGHT_BROWSERS_PATH=%h/.nexus/browsers
+# The host's browser shim: a command's link opens in the person's Nexus app (nexus-host's sign_in_browser).
+Environment=BROWSER=%h/.local/bin/nexus-browser
 ExecStart=/bin/sh -c '[ -n "$DISPLAY" ] || ! [ -S /tmp/.X11-unix/X0 ] || export DISPLAY=:0; exec "$(ls -1t "$HOME"/.nexus/host/*/nexus-host | head -n 1)" serve'
 Restart=on-failure
 RestartSec=5

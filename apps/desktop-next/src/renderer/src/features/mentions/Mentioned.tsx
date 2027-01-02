@@ -1,12 +1,16 @@
-import { Fragment, useContext } from 'react'
+import { Fragment, Suspense, useContext } from 'react'
 import { baseName, type Mention as Named, mentionTokens } from '@/lib/mentionTokens'
 import { cn } from '@/lib/cn'
 import { navigate } from '@/models/navigation'
 import { useArrangement, useSessionRow } from '@/models/sessions'
-import { HoverCard, Mention, MENTION, MentionDot, MentionFileIcon } from '@/ui'
+import { part } from '@/models/registry'
+import { HoverCard, Mention, MENTION, MENTION_PRESSES, MentionDot, MentionFileIcon } from '@/ui'
 import { FileChip, FileOpener } from '@/ui/Markdown'
 import { SessionPeek } from '@/features/sidebar'
 import { standing } from './session'
+
+/** A session on another computer is rare in a message: its code comes when one is named. */
+const Elsewhere = part(() => import('./Elsewhere').then((m) => m.Elsewhere))
 
 /** The person's words, with each session, file and folder that they named as a pill. */
 export function Mentioned({ text }: { text: string }) {
@@ -28,12 +32,18 @@ function Pill({ mention }: { mention: Named }) {
   }
 }
 
-/** A session that this app knows: its dot says how it stands, the pointer on it shows its card, a click opens it. One
- *  it does not know is its title only. */
+/** A session that this app knows: its dot says how it stands, the pointer on it shows its card, a click opens it. One on
+ *  another computer has its dot and title, and no card: this app has no row of it to show. One it does not know at all
+ *  is its title only. */
 export function SessionMention({ id, title }: { id: string; title: string }) {
   const row = useSessionRow(id)
   const seenAt = useArrangement((s) => s.seen[id])
-  if (!row) return title
+  if (!row)
+    return (
+      <Suspense fallback={title}>
+        <Elsewhere id={id} title={title} />
+      </Suspense>
+    )
   const { mark, tone, state } = standing(row, seenAt)
   return (
     <HoverCard inline className="" card={() => <SessionPeek session={id} state={state} mark={mark} />}>
@@ -47,16 +57,17 @@ export function SessionMention({ id, title }: { id: string; title: string }) {
 /** A file opens in Files, where there is one. */
 function FileMention({ path }: { path: string }) {
   const opens = !!useContext(FileOpener)
-  const inside = (
-    <>
-      <MentionFileIcon />
-      <span className="min-w-0 truncate">{baseName(path)}</span>
-    </>
-  )
-  if (!opens) return <span className={MENTION} title={path}>{inside}</span>
+  const name = baseName(path)
+  if (!opens)
+    return (
+      <Mention lead={<MentionFileIcon />} title={path}>
+        {name}
+      </Mention>
+    )
   return (
-    <FileChip file={{ path }} label={path} className={cn(MENTION, 'focus-ring transition-state cursor-pointer text-left hover:bg-pressed')}>
-      {inside}
+    <FileChip file={{ path }} label={path} className={cn(MENTION, MENTION_PRESSES)}>
+      <MentionFileIcon />
+      <span className="min-w-0 truncate">{name}</span>
     </FileChip>
   )
 }

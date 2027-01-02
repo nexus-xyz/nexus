@@ -1,5 +1,7 @@
+import { useEffect } from 'react'
 import type { PullRequest } from '@shared/nexus-kit/protocol/types'
 import { isOlder, useIsOlder } from '@/models/older'
+import { usePullFacts } from '@/models/pullFacts'
 import { knownSession, useSessionRow } from '@/models/sessions'
 import { useGit } from '@/models/workbench/changes'
 import { offers } from '@/models/workbench/server'
@@ -30,15 +32,25 @@ export function useSource(session: string): Source | undefined {
  * none: the session's row has their addresses, and the engine's watch says the rest.
  */
 export function usePulls(session: string): PullRequest[] {
-  const git = useGit(session).data?.pullRequests ?? []
+  const read = useGit(session)
+  const git = read.data?.pullRequests ?? NONE
   const urls = useSessionRow(session)?.details?.pullRequests
   const told = useTold(session)
-  if (!urls || (isCloud(session) && (git.length || !offers(session, 'pullRequests')))) return git
+  // The state is the newest read's (models/pullFacts.ts), so this agrees with the sidebar. Git's read is one of them.
+  const facts = usePullFacts((s) => s[session])
+  useEffect(() => {
+    const at = read.dataUpdatedAt
+    // Loaded when a read comes, not with the page.
+    if (git.length) void import('@/models/pullNote').then((m) => m.notePulls(session, Object.fromEntries(git.map((one) => [one.url, { number: one.number, state: one.state, at, only: 'state' as const }]))))
+  }, [session, git, read.dataUpdatedAt])
+  const now = (one: PullRequest) => (facts?.[one.url] && facts[one.url]!.state !== one.state ? { ...one, state: facts[one.url]!.state } : one)
+  if (!urls || (isCloud(session) && (git.length || !offers(session, 'pullRequests')))) return git.map(now)
   const more = urls.flatMap((url) => {
     const number = /\/pull\/(\d+)\/?$/.exec(url)?.[1]
     if (!number || git.some((one) => one.url === url)) return []
-    const facts = told?.find((one) => one.url === url)
-    return [{ number: Number(number), title: facts?.title ?? '', url, state: facts?.state ?? '' }]
+    const heard = told?.find((one) => one.url === url)
+    return [{ number: Number(number), title: heard?.title ?? '', url, state: heard?.state ?? '' }]
   })
-  return more.length ? [...git, ...more] : git
+  return [...git, ...more].map(now)
 }
+const NONE: PullRequest[] = []

@@ -10,7 +10,8 @@ import { navigate } from '@/models/navigation'
 import { knownSession, useLists, useProject, useSessionRow } from '@/models/sessions'
 import { now } from '@/services/core'
 import { machineLine, useMachine } from '@/features/cloud-machines'
-import { type PullSummary, summaryOf, TONE, urlsOf, useWatched } from '@/features/pull-request'
+import { PullIcon, summaryOf, urlsOf, useWatched } from '@/features/pull-request'
+import { isOpen, type PullFacts, usePullFacts } from '@/models/pullFacts'
 import { AgentMark, Button, HoverCardFrame, HoverCardSection, HoverCardTitle, Icon, type IconType, ProjectIcon, StatusMark } from '@/ui'
 import { checkedWords, until, wakeWords, type WorkLine, workOf } from '../peek'
 
@@ -39,6 +40,8 @@ export function SessionPeek({ session, state, mark = 'idle' }: { session: string
   const parentProject = useProject(parent?.project)
   const machine = useMachine(row?.where.kind === 'cloud' ? session : undefined)
   const watched = useWatched(session)
+  // The newest read's state, as the row shows it: a page or `gh` can have read it after the engine.
+  const facts = usePullFacts((s) => s[session])
   // A parent's subsessions that opened pull requests. The rows are the stored ones, so the list is the same while they are.
   const kids = useLists(useShallow((s) => [...s.sessions.values()].flatMap(({ row: kid }) => (kid.parent === session && !kid.archived && urlsOf(kid).length ? [kid] : []))))
   if (!row) return null
@@ -49,7 +52,8 @@ export function SessionPeek({ session, state, mark = 'idle' }: { session: string
   const wakeAt = optionalMillis(row.wake?.at)
   const word = cloud?.text ?? (scheduled && wakeAt !== undefined ? wakeWords(wakeAt, now(), (one) => timeOfDay(new Date(one).toISOString())) : state)
   const urls = urlsOf(row)
-  const shown = watched?.pullRequests.find((pull) => pull.url === (watched.shown ?? row.details?.pullRequest)) ?? watched?.pullRequests[0]
+  const told = watched?.pullRequests.map((one) => latest(one, facts))
+  const shown = told?.find((pull) => pull.url === (watched?.shown ?? row.details?.pullRequest)) ?? told?.[0]
   const url = shown?.url ?? row.details?.pullRequest ?? urls.at(-1)
   const number = url && /(\d+)\/?$/.exec(url)?.[1]
   const place = row.where.kind === 'server' ? (row.where.name ?? 'A server') : row.where.kind === 'cloud' ? (machine?.name ?? 'Cloud') : (row.where.name ?? 'This computer')
@@ -112,11 +116,11 @@ export function SessionPeek({ session, state, mark = 'idle' }: { session: string
         )}
         {row.agent && <Fact mark={<AgentMark of={row.agent} size={14} />}>{[agentOf(row), row.model && modelName(row.model)].filter(Boolean).join(' · ')}</Fact>}
       </div>
-      {shown && <Pull pull={shown} others={watched!.pullRequests} />}
+      {shown && <Pull pull={shown} others={told!} />}
       {!shown && urls.length > 0 && (
         <HoverCardSection>
           {urls.map((one) => (
-            <Fact key={one} icon={GitPullRequest} className="font-hint">
+            <Fact key={one} mark={<PullIcon state={facts?.[one]?.state ?? ''} size={14} />} className="font-hint">
               {/(\d+)\/?$/.exec(one)?.[1] ? `#${/(\d+)\/?$/.exec(one)![1]}` : one}
             </Fact>
           ))}
@@ -166,8 +170,8 @@ function Background({ session, mark }: { session: SessionRow; mark: Mark }) {
   )
 }
 
-/** Its icon: red only for what is broken, else the colour of its state. */
-const toneOf = (pull: PullRequestFacts, summary: PullSummary) => (summary.headline === 'Changes requested' || summary.checks?.failed.length ? 'text-destructive' : TONE[pull.state])
+/** One that the engine told of, with the state of the newest read. */
+const latest = (pull: PullRequestFacts, facts: PullFacts | undefined) => (facts?.[pull.url] && facts[pull.url]!.state !== pull.state ? { ...pull, state: facts[pull.url]!.state } : pull)
 
 /** The pull request to show: where it stands, its reviews and checks, and the session's others. */
 function Pull({ pull, others }: { pull: PullRequestFacts; others: PullRequestFacts[] }) {
@@ -177,7 +181,8 @@ function Pull({ pull, others }: { pull: PullRequestFacts; others: PullRequestFac
     <HoverCardSection className="gap-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1 font-medium text-foreground">
-          <Icon icon={GitPullRequest} size={14} className={toneOf(pull, summary)} />
+          {/* Red only for what is broken, else the colour of its state. */}
+          <PullIcon state={pull.state} trouble={isOpen(pull.state) && (summary.headline === 'Changes requested' || failed)} size={14} />
           {summary.headline}
         </span>
         <span className="shrink-0 font-hint text-faint">{summary.reference}</span>
@@ -227,7 +232,7 @@ function Pull({ pull, others }: { pull: PullRequestFacts; others: PullRequestFac
 }
 
 const PullLine = ({ pull, current }: { pull: Pick<PullRequestFacts, 'number' | 'title' | 'state'>; current?: boolean }) => (
-  <Fact mark={<Icon icon={GitPullRequest} size={12} className={TONE[pull.state] ?? 'text-icon'} />} meta={`#${pull.number}`} className={current ? 'font-medium text-foreground' : undefined}>
+  <Fact mark={<PullIcon state={pull.state} />} meta={`#${pull.number}`} className={current ? 'font-medium text-foreground' : undefined}>
     {pull.title || `Pull request #${pull.number}`}
   </Fact>
 )
@@ -235,7 +240,11 @@ const PullLine = ({ pull, current }: { pull: Pick<PullRequestFacts, 'number' | '
 /** A subsession's pull requests, open ones first, under its title. */
 function KidPulls({ kid }: { kid: SessionRow }) {
   const told = useWatched(kid.id)?.pullRequests
-  const pulls = urlsOf(kid).map((url) => told?.find((one) => one.url === url) ?? { url, number: Number(/(\d+)\/?$/.exec(url)?.[1] ?? 0), title: '', state: '' })
+  const facts = usePullFacts((s) => s[kid.id])
+  const pulls = urlsOf(kid).map((url) => {
+    const one = told?.find((pull) => pull.url === url)
+    return one ? latest(one, facts) : { url, number: Number(/(\d+)\/?$/.exec(url)?.[1] ?? 0), title: '', state: facts?.[url]?.state ?? '' }
+  })
   const open = (one: { state: string }) => one.state !== 'merged' && one.state !== 'closed'
   return (
     <div className="flex min-w-0 flex-col gap-0.5">

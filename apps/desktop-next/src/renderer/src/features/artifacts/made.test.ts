@@ -27,6 +27,21 @@ test('the pictures of a session, also those a sub-agent took, the newest first',
   expect(picturesIn([took('1', [], 'a'), took('2', [took('3', [], 'c')], 'b'), took('4')]).map(({ data }) => data)).toEqual(['c', 'b', 'a'])
 })
 
+test('what a sub-agent adds while it writes counts, when each draw makes new rows around the same ones', () => {
+  const took = (key: string, children: Row[] = [], data?: string): Row => ({ ...(wrote(key, key) as Extract<Row, { kind: 'tool' }>), images: [{ type: 'image/png', data }], children })
+  const said = (key: string, text: string): Row => ({ kind: 'text', key, text })
+  const first = wrote('1', 'pag_a', 'A')
+  const parent = took('2', [], 'b')
+  expect([madeIn([first, parent]), picturesIn([first, parent]).map(({ data }) => data), mediaIn([first, parent]).pictures]).toEqual([
+    [{ id: 'pag_a', title: 'A', write: '1' }], ['b'], [],
+  ])
+  const writing = { ...(parent as Extract<Row, { kind: 'tool' }>), children: [took('3', [], 'c')] }
+  const answer = said('4', 'See ![shot](.nexus/artifacts/shot.png).')
+  expect(picturesIn([first, writing]).map(({ data }) => data)).toEqual(['c', 'b'])
+  expect(mediaIn([first, writing, answer]).pictures).toEqual(['.nexus/artifacts/shot.png'])
+  expect(madeIn([first, writing, wrote('5', 'pag_a')])).toEqual([{ id: 'pag_a', title: 'A', write: '5' }])
+})
+
 test('the videos and pictures that answers link to, each once, the newest first', () => {
   const said = (key: string, text: string): Row => ({ kind: 'text', key, text })
   const rows = [

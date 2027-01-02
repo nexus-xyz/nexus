@@ -205,6 +205,11 @@ pub(super) struct Parts {
 }
 
 impl Pty {
+    /// The shell's process id: it leads its own Linux session.
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub(super) fn new(parts: Parts, start: &Start<'_>) -> Pty {
         let size = size(start.cols, start.rows);
         let output = start.kept.map_or_else(

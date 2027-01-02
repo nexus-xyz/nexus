@@ -145,6 +145,7 @@ The server answers:
   that does not list it refuses the call.
 - An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- An engine lists `sessionDirectory` when it offers `listSessionDirectory`. See [Sessions elsewhere](#sessions-elsewhere).
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
 - A server lists `planAttachments` when a cloud start on the person's own plan takes files.
   That start is Gateway's `POST /v1/sessions` with `payer: plan`. Its `attachments` are the ids that
@@ -398,6 +399,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `installAgent` | Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts. | engine | none | internal |
 | `cancelAgentInstall` | Stops an install or an update that runs. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
+| `listSessionDirectory` | The person's sessions on their other computers, on cloud machines and in bot runs, from Gateway's directory. | engine | none | internal |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
 | `listSessionEvents` | A page of stored events after a `seq`. | both | `sessions.read` | stable |
@@ -1610,6 +1612,18 @@ It is an internal operation of the engine: only the owner's app calls it, and an
   The query matches `path` or `cloudPath`.
 - For a cloud session, offer only the matches with `tracked` and use their `cloudPath`.
 
+### Sessions elsewhere
+
+An app lists the person's sessions on their other computers, on cloud machines and in bot runs with
+`listSessionDirectory`, under `sessionDirectory`.
+It is an internal operation of the engine: only the owner's app calls it.
+
+- The engine answers Gateway's session directory as it last read it. It reads the directory every few seconds.
+- The answer holds only the directory's metadata: no message and no transcript.
+- It leaves out the sessions of the engine's own computer, and the sessions that ended.
+- `reach` says how a message gets to the session: `direct` at once, or `held` until its computer is online.
+- With no directory, `sessions` is empty and `unavailable` says why: `signedOut` or `meshOff`.
+
 ## Shared memory
 
 Agents save notes for later sessions, and other agents read them. The notes are files on the person's computer.
@@ -1676,7 +1690,7 @@ A cloud session does not see the person's computer. So an app sends a copy of th
 ## Requests to an app
 
 Some tools need a screen and a person. An app offers that work in its hello `features`:
-`browser`, `secret`, `window` and `consent`.
+`browser`, `secret`, `window`, `consent` and `signIn`.
 
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
   `available` is false while no connected app offers a required feature. A long list comes in pages.
@@ -1739,6 +1753,21 @@ The interface commands work on the theme that the window wears:
   Otherwise it changes nothing.
 - The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
   Its change is 64 KiB at most.
+
+A `signIn` request opens a page that a command on the engine's machine asks for, such as a CLI's sign-in:
+
+- The engine asks the person first when an agent's command asks. The app gets the request only after that.
+- The request is an open prompt of the session, as a `secret` request is. It needs no running agent:
+  a command that the person runs can send it.
+- Its one command is `open`, with `args` `{url, site, callback?}`. The app opens `url` in a new tab of `session`.
+  The tab is the person's: the agent's browser tools do not list, read or drive it.
+- `callback` is `{port, path}`: the loopback `redirect_uri` of the link, on the engine's machine.
+- With no `callback`, the app answers `{}` once the tab shows.
+- With a `callback`, the app waits for the tab's request to `http://localhost:{port}` at `path` or under it.
+  It does not load that request. It answers `{caught: {method, url, body?, contentType?}}`: the request as the tab
+  made it. The engine sends that request to the port on its machine.
+- The app answers with `error` when the person closes the tab first. A no to the prompt also closes it.
+- The prompt closes after 60 seconds with no `callback`, and after 10 minutes with one.
 
 ## Errors
 

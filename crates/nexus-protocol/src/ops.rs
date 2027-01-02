@@ -29,6 +29,7 @@ use crate::related::*;
 use crate::requests::*;
 use crate::rewind::*;
 use crate::schedules::*;
+use crate::session_directory::SessionDirectory;
 use crate::shared_memory::*;
 use crate::start::*;
 use crate::terminals::*;
@@ -186,6 +187,7 @@ const AGENT_INSTALLS: Option<&str> = Some("agentInstalls");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
+const SESSION_DIRECTORY: Option<&str> = Some("sessionDirectory");
 
 operations! {
     /// Answers `{now}`.
@@ -434,6 +436,10 @@ operations! {
     /// A page of session rows.
     ListSessions = "listSessions" (ListSessionsArgs => ListSessionsAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false, pushes: []
+    }
+    /// The person's sessions on their other computers, on cloud machines and in bot runs, from Gateway's directory.
+    ListSessionDirectory = "listSessionDirectory" (Empty => SessionDirectory) {
+        scope: None, level: Internal, servers: Engine, feature: SESSION_DIRECTORY, changes_state: false, pushes: []
     }
     /// The same rows, then each change.
     WatchSessions = "watchSessions" (WatchSessionsArgs => WatchAnswer) {

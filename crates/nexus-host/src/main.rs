@@ -133,6 +133,12 @@ fn main() {
             Ok(code) => std::process::exit(code),
             Err(error) => fail(&error),
         },
+        // The browser shim's own (`sign_in_browser`): a command on this machine opens a link in the person's app.
+        #[cfg(unix)]
+        "open-url" => {
+            let paths = Paths::from_env(&home());
+            std::process::exit(runtime.block_on(nexus_host::sign_in_browser::open_url(&paths, &args[1..])))
+        }
         "version" | "--version" | "-V" => {
             println!("nexus-host {VERSION}");
             Ok(())

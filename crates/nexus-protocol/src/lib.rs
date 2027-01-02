@@ -78,6 +78,7 @@ pub mod rows;
 pub mod schedules;
 pub mod schema;
 pub mod session;
+pub mod session_directory;
 pub mod shared_memory;
 pub mod start;
 pub mod terminals;

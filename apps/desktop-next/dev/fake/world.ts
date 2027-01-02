@@ -1,4 +1,4 @@
-import type { AgentStatus, McpServerChange, NotePlace, Org, Project, RewindSessionWithFilesAnswer, Schedule, UpdateEngineSettingsArgs } from '../../src/shared/nexus-kit/protocol/types'
+import type { AgentStatus, DirectorySession, McpServerChange, NotePlace, Org, Project, RewindSessionWithFilesAnswer, Schedule, UpdateEngineSettingsArgs } from '../../src/shared/nexus-kit/protocol/types'
 import type { FakeSession } from './data'
 import type { OwnBranch } from './mergeBack'
 import type { Remote } from './git'
@@ -103,6 +103,8 @@ export interface World {
   cloudCan?: ('startNotes' | 'cancelStart' | 'terminalList')[]
   /** Cloud sessions whose machine is older than their server: it refuses some calls with `unknown_call`. */
   olderMachines?: string[]
+  /** The person's sessions on other computers, as the local engine's directory lists them (`listSessionDirectory`). */
+  directory?: DirectorySession[]
   /** The account that a start names is signed out by the time it is sent. */
   accountGoes?: boolean
   /** What the REST routes answer from. Each domain keeps its own part here, and may change it. */

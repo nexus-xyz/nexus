@@ -218,12 +218,10 @@ jobs:
       - name: Packages only the tests need
         if: ${{ needs.changes.outputs.draft != 'true' }}
         run: sudo apt-get install -y --no-install-recommends bindfs bubblewrap
-      # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
-      # step's tests take almost twice as long on RUNNER_OPEN_M.
+      # The crates profile starts the long waits first so the other tests can run beside them.
       - name: cargo nextest
         if: needs.changes.outputs.draft != 'true'
         env:
-          NEXTEST_TEST_THREADS: "8"
           PART: ${{ matrix.part }}
         run: |
           # Cargo selects the same workspace and features. Build just the named test target where possible.
@@ -239,7 +237,7 @@ jobs:
             *) exit 1 ;;
           esac
           read -r -a crates <<< "$CRATES"
-          cargo nextest run --locked "${crates[@]}" --all-features "${targets[@]}" -E "$filter"
+          cargo nextest run --profile crates --locked "${crates[@]}" --all-features "${targets[@]}" -E "$filter"
       - name: Browser tests
         if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
         # The protocol client over the browser's WebSocket, against its fake server. Chrome for Testing and its

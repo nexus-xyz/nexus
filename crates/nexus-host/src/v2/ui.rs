@@ -261,6 +261,16 @@ impl Clients {
         if !self.offers(&request.feature) {
             return Err(Unanswered::Unavailable);
         }
+        self.wait_for_app(request, wait).await
+    }
+
+    /// [`Clients::ask_app`], also when no app that offers its feature is connected now. On a cloud machine Gateway
+    /// gives a prompt of the session to the person's app, and connects only to answer it.
+    pub(crate) async fn wait_for_app(
+        &self,
+        request: UiRequest,
+        wait: Duration,
+    ) -> Result<serde_json::Value, Unanswered> {
         let id = request.id.clone();
         let (answer, answers) = oneshot::channel();
         self.lock().apart.insert(id.clone(), answer);
@@ -283,6 +293,11 @@ impl Clients {
             Some(waits) => Ok(waits.send(answer).is_ok()),
             None => Err(answer),
         }
+    }
+
+    /// The person's no to request `id`, from its prompt: whether such a request waited.
+    pub(super) fn deny_apart(&self, id: &str) -> bool {
+        self.answer_apart(id, UiAnswer::Denied).is_ok()
     }
 }
 

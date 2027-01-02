@@ -16,6 +16,16 @@ it('puts sub-agents and subsessions under the agent, and folds them away', () =>
   expect(linesOf(tree, new Set(['s'])).map(({ node }) => node.id)).toEqual(['p', 'a', 's'])
 })
 
+it('says the same of each step when the tree is made again, and reads a new row anew', () => {
+  const read = tool('b', 'Read', { file_path: 'x.ts' })
+  const rows = [tool('a', 'Task', { description: 'Look' }, [read]), tool('c', 'Bash', { command: 'ls' })]
+  const first = crewTree(row('p'), rows, [])
+  expect(crewTree(row('p'), [...rows], [])).toEqual(first)
+  // A sub-agent's next step comes as a new row for its call.
+  const grown = [{ ...rows[0]!, children: [read, tool('d', 'Grep', { pattern: 'needle' })] } as Row, rows[1]!]
+  expect(crewTree(row('p'), grown, []).children[0]!.latest).toEqual([first.children[0]!.latest[0], expect.stringContaining('needle')])
+})
+
 type ToolRow = Extract<Row, { kind: 'tool' }>
 const step = (key: string, more: Partial<ToolRow> = {}): ToolRow => ({ ...(tool(key, 'Bash', { command: 'pnpm test checkout' }) as ToolRow), ...more })
 const failing = (key: string) => step(key, { state: 'failed', output: 'FAIL checkout\nTimeout of 5000ms exceeded' })

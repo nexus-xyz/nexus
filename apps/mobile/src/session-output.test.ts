@@ -132,6 +132,15 @@ describe("the preview", () => {
     expect(output(events).preview).toEqual({ url: "http://localhost:4000/app?x=1", port: 4000, label: "localhost:4000/app?x=1" });
   });
 
+  it("says the same when the history is read again, and follows a call whose output changed", () => {
+    const input = { command: "./serve.sh" };
+    const first = { events: turn(call("Bash", input, "Server listening on http://localhost:8080")), images: [] };
+    expect(sessionOutput(first).preview).toMatchObject({ port: 8080 });
+    expect(sessionOutput({ events: [...first.events, answer("Still going")], images: [] }).preview).toMatchObject({ port: 8080 });
+    expect(sessionOutput({ events: turn(call("Bash", input, "Server listening on http://localhost:9090")), images: [] }).preview).toMatchObject({ port: 9090 });
+    expect(sessionOutput({ events: turn(call("Bash", input, "nothing here")), images: [] }).preview).toBeNull();
+  });
+
   it("comes from any command whose output says a server is ready", () => {
     expect(output(turn(bash("./serve.sh", "Server listening on http://localhost:8080")))).toMatchObject({ preview: { port: 8080 } });
     expect(output(turn(call("BashOutput", { bash_id: "b1" }, "Local: http://localhost:5173/")))).toMatchObject({ preview: { port: 5173 } });

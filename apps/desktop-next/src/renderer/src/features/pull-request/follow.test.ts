@@ -22,13 +22,14 @@ vi.mock('@/services/core', () => ({
 vi.mock('@/services/platform', () => ({ platform: () => ({ has: { localEngine: true } }), call: async () => {} }))
 const outdated = vi.fn()
 vi.mock('@/services/query', () => ({ readAgain: outdated }))
-const { arrange, covers, follow } = await import('./follow')
+const { covers } = await import('./follow')
+const { arrange, follow } = await import('./engine')
 const { setWatch } = await import('@/models/pullWatch')
 
 const url = 'https://github.com/o/r/pull/7'
 const row = (more: object = {}) => ({ id: 's1', where: { kind: 'local' }, archived: false, updatedAt: new Date().toISOString(), details: { pullRequests: [url] }, ...more }) as unknown as SessionRow
 const state = (more: object = {}, asked: object = {}, pull: object = {}) =>
-  ({ session: 's1', pullRequests: [{ url, state: 'open', ...pull }], watching: true, readAt: new Date().toISOString(), needsYou: false, asked: { byAgent: false, byPerson: true, tellsAgent: false, ...asked }, ...more }) as unknown as WatchedPullRequests
+  ({ session: 's1', pullRequests: [{ url, number: 7, state: 'open', checks: [], reviews: [], ...pull }], watching: true, readAt: new Date().toISOString(), needsYou: false, asked: { byAgent: false, byPerson: true, tellsAgent: false, ...asked }, ...more }) as unknown as WatchedPullRequests
 const push = (...sessions: WatchedPullRequests[]) => give!({ kind: 'push', push: { event: 'pullRequestsChanged', payload: { sessions } } })
 
 beforeEach(() => {

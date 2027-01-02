@@ -34,8 +34,8 @@ export type MainToHost =
   | { kind: 'stop-agents' }
   /** Asks for the folder of a session. `film-place` answers it. */
   | { kind: 'film-place'; id: number; session: string }
-  /** What a tool gives back to the agent that asked (`tool`). */
-  | { kind: 'tool-answer'; id: string; answer: unknown }
+  /** What a tool gives back to the agent that asked (`tool`). `error`: the app could not do it, in plain words; `answer` then counts for nothing. */
+  | { kind: 'tool-answer'; id: string; answer: unknown; error?: string }
   /** The person stopped the agent from the Browser. */
   | { kind: 'stop-session'; session: string }
   /** "Allow once" on a notification. */
@@ -67,8 +67,8 @@ export type HostToMain =
   | { kind: 'at-work'; count: number | null }
   /** Something broke here. */
   | { kind: 'error'; seen: ErrorSeen }
-  /** A session's agent uses the Browser (src/main/web) or Video (src/main/film). */
-  | { kind: 'tool'; feature: 'browser' | 'video'; id: string; session: string; tool: string; args: unknown }
+  /** A session's agent uses the Browser (src/main/web) or Video (src/main/film). `signIn`: a command on a cloud machine opens a sign-in page for the person (src/main/web/signIn.ts). */
+  | { kind: 'tool'; feature: 'browser' | 'video' | 'signIn'; id: string; session: string; tool: string; args: unknown }
   /** It does not wait any more. */
   | { kind: 'tool-over'; id: string }
   /** The person says that they copied a plan's token. `copied-token` answers it. */

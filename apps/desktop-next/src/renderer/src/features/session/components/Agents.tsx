@@ -45,43 +45,38 @@ function Sections({ session }: { session: string }) {
   // The map only helps once the agent started others.
   const map = view === 'map' && root.children.length > 0
   const crew = <Crew session={session} root={root} view={map ? 'map' : 'list'} onView={setView} />
+  // The switch changes only the Agents part; the commands and side chats stay as they are.
+  const toggle = root.children.length > 0 && (
+    <Segmented<CrewView>
+      label="Show the agents as"
+      size="sm"
+      value={map ? 'map' : 'list'}
+      onValueChange={setView}
+      options={[
+        { value: 'list', label: <><Icon icon={List} size={14} />List</> },
+        { value: 'map', label: <><Icon icon={Network} size={14} />Map</> },
+      ]}
+    />
+  )
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {root.children.length > 0 && (
-        <div className="flex shrink-0 items-center px-3 pt-3">
-          <Segmented<CrewView>
-            label="Show the agents as"
-            size="sm"
-            value={map ? 'map' : 'list'}
-            onValueChange={setView}
-            options={[
-              { value: 'list', label: <><Icon icon={List} size={14} />List</> },
-              { value: 'map', label: <><Icon icon={Network} size={14} />Map</> },
-            ]}
-          />
-        </div>
-      )}
-      {map ? (
-        <div className="flex min-h-0 flex-1 flex-col p-3">{crew}</div>
-      ) : (
-        <div className="scroll-y flex min-h-0 flex-1 flex-col gap-3 p-3">
-          <Section session={session} id="agents" name="Agents" count={flat(root).length} summary={crewSummary(root)}>
-            {crew}
-          </Section>
-          <CrewCommands session={session} />
-          <Section session={session} id="chats" name="Side chats" count={chats.length} action={<IconButton size="sm" icon={MessageSquarePlus} label="New side chat" onClick={() => void openSideChat(session)} />}>
-            {chats.length === 0 && <p className="px-2 text-xs text-faint">Ask about this session without adding to it.</p>}
-            {(all ? chats : chats.slice(-SHOWN_CHATS)).map((id) => (
-              <ChatLine key={id} session={session} chat={id} />
-            ))}
-            {chats.length > SHOWN_CHATS && (
-              <Button size="sm" variant="ghost" className="self-start" aria-expanded={all} onClick={() => setAll(!all)}>
-                {all ? 'Fewer side chats' : 'All side chats'}
-              </Button>
-            )}
-          </Section>
-        </div>
-      )}
+      <div className="scroll-y flex min-h-0 flex-1 flex-col gap-3 p-3">
+        <Section session={session} id="agents" name="Agents" count={flat(root).length} summary={crewSummary(root)} action={toggle || undefined}>
+          {map ? <div className="flex h-96 flex-col">{crew}</div> : crew}
+        </Section>
+        <CrewCommands session={session} />
+        <Section session={session} id="chats" name="Side chats" count={chats.length} action={<IconButton size="sm" icon={MessageSquarePlus} label="New side chat" onClick={() => void openSideChat(session)} />}>
+          {chats.length === 0 && <p className="px-2 text-xs text-faint">Ask about this session without adding to it.</p>}
+          {(all ? chats : chats.slice(-SHOWN_CHATS)).map((id) => (
+            <ChatLine key={id} session={session} chat={id} />
+          ))}
+          {chats.length > SHOWN_CHATS && (
+            <Button size="sm" variant="ghost" className="self-start" aria-expanded={all} onClick={() => setAll(!all)}>
+              {all ? 'Fewer side chats' : 'All side chats'}
+            </Button>
+          )}
+        </Section>
+      </div>
       <AgentFacts session={session} />
     </div>
   )

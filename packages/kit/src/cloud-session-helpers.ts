@@ -141,24 +141,33 @@ export function cloudEventsToOpened(
       omitted += 1;
       continue;
     }
-    try {
-      const parsed = JSON.parse(entry.body) as unknown;
-      if (parsed && typeof parsed === "object" && typeof (parsed as { kind?: unknown }).kind === "string") {
-        opened.push({
-          state: "open",
-          seq,
-          at: entry.at,
-          thread,
-          event: parsed as { kind: string } & Record<string, unknown>,
-        });
-      } else {
-        unreadable += 1;
-      }
-    } catch {
-      unreadable += 1;
-    }
+    const event = readBody(entry, entry.body);
+    if (event) opened.push({ state: "open", seq, at: entry.at, thread, event });
+    else unreadable += 1;
   }
   return { opened, omitted, unreadable };
+}
+
+type ReadEvent = { kind: string } & Record<string, unknown>;
+/**
+ * Each body as read before. A screen converts its whole page again for every new event, and the merged page keeps its
+ * event objects (`mergeCloudHistoryEvents`), so this reads only the new bodies. The event is null when the body is
+ * unreadable. Nothing changes a read event: `syncedTimeline` copies what it keeps.
+ */
+const readBodies = new WeakMap<CloudHistoryEvent, { body: string; event: ReadEvent | null }>();
+
+function readBody(entry: CloudHistoryEvent, body: string): ReadEvent | null {
+  const known = readBodies.get(entry);
+  if (known?.body === body) return known.event;
+  let event: ReadEvent | null = null;
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (parsed && typeof parsed === "object" && typeof (parsed as { kind?: unknown }).kind === "string") event = parsed as ReadEvent;
+  } catch {
+    // Unreadable: counted as such.
+  }
+  readBodies.set(entry, { body, event });
+  return event;
 }
 
 /** Short display title for a cloud session row or header. */

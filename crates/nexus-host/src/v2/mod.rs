@@ -62,6 +62,8 @@ mod own_sessions_tests;
 mod own_worktrees;
 #[cfg(test)]
 mod own_worktrees_tests;
+#[cfg(all(test, unix))]
+mod page_sign_in_tests;
 #[cfg(test)]
 mod played_folder;
 #[cfg(test)]
@@ -235,6 +237,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::RewindFiles,
         Feature::MessageDelivery,
         Feature::QueueHeldBy,
+        Feature::SessionDirectory,
     ];
     if server.local.as_ref().is_some_and(|host| host.pull_watch().is_some()) {
         features.push(Feature::PullRequestWatch);

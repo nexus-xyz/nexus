@@ -38,8 +38,16 @@ const LINK: &str = "](session:";
 /// What a message mentions, in the order typed, each once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mentions {
-    pub sessions: Vec<String>,
+    pub sessions: Vec<SessionLink>,
     pub pull_requests: Vec<u64>,
+}
+
+/// A session link of a message: its id, and the title the link shows (None when blank). The first link to an id
+/// gives its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLink {
+    pub id: String,
+    pub title: Option<String>,
 }
 
 impl Mentions {
@@ -74,8 +82,12 @@ pub fn parse(text: &str) -> Mentions {
         let open = text[cursor..at].rfind('[').map_or(at, |open| cursor + open);
         rest.push_str(&text[cursor..open]);
         rest.push(' ');
-        if !found.sessions.iter().any(|known| known == id) && found.sessions.len() < MAX_SESSIONS {
-            found.sessions.push(id.to_string());
+        if !found.sessions.iter().any(|known| known.id == id) && found.sessions.len() < MAX_SESSIONS {
+            let title = text.get(open + 1..at).map(str::trim).filter(|title| !title.is_empty());
+            found.sessions.push(SessionLink {
+                id: id.to_string(),
+                title: title.map(str::to_string),
+            });
         }
         cursor = id_start + id_len + 1;
     }
@@ -221,19 +233,7 @@ pub fn session_entry(summary: &ThreadSummary, events: &[StoredEvent], reach: Opt
     if let Some(worktree) = &summary.worktree {
         lines.push(format!("Branch: {} (folder {})", worktree.branch, worktree.path));
     }
-    let said = exchanges(events);
-    if said.is_empty() {
-        lines.push("Nothing was said in it yet.".into());
-    } else {
-        lines.push(format!("Its last {} exchange(s), oldest first:", said.len()));
-        for (prompt, answer) in said {
-            lines.push(format!("Person: {}", cut(&prompt, PROMPT_CHARS)));
-            match answer {
-                Some(answer) => lines.push(format!("Agent: {}", cut(&answer, ANSWER_CHARS))),
-                None => lines.push("Agent: (no answer yet)".into()),
-            }
-        }
-    }
+    lines.extend(exchange_lines(&exchanges(events)));
     lines.extend(sessions::reach_line(&summary.id, reach));
     format!(
         "{}\n{}\n</session>",
@@ -242,9 +242,33 @@ pub fn session_entry(summary: &ThreadSummary, events: &[StoredEvent], reach: Opt
     )
 }
 
-/// A session that could not be read (deleted, in another organization, or elsewhere while the session mesh is off).
-pub fn missing_session(id: &str) -> String {
-    format!("<session id=\"{}\" unavailable=\"true\"/>", attribute(id))
+/// The lines of a session's last exchanges ([`exchanges`]), each prompt and answer cut short.
+pub(crate) fn exchange_lines(said: &[(String, Option<String>)]) -> Vec<String> {
+    if said.is_empty() {
+        return vec!["Nothing was said in it yet.".into()];
+    }
+    let mut lines = vec![format!("Its last {} exchange(s), oldest first:", said.len())];
+    for (prompt, answer) in said {
+        lines.push(format!("Person: {}", cut(prompt, PROMPT_CHARS)));
+        lines.push(match answer {
+            Some(answer) => format!("Agent: {}", cut(answer, ANSWER_CHARS)),
+            None => "Agent: (no answer yet)".into(),
+        });
+    }
+    lines
+}
+
+/// A session that could not be read (deleted, in another organization, or elsewhere while the session mesh is off),
+/// with the title its link showed in the message, when it had one.
+pub fn missing_session(id: &str, title: Option<&str>) -> String {
+    match title {
+        Some(title) => format!(
+            "<session id=\"{}\" unavailable=\"true\">\n{}\n</session>",
+            attribute(id),
+            escape(&format!("Title (as the message links it): {title}"))
+        ),
+        None => format!("<session id=\"{}\" unavailable=\"true\"/>", attribute(id)),
+    }
 }
 
 /// A mentioned pull request's entry, with how to read more of it.
@@ -406,10 +430,24 @@ mod tests {
         assert_eq!(
             parse(text),
             Mentions {
-                sessions: vec!["t_1a2b".into()],
+                sessions: vec![SessionLink {
+                    id: "t_1a2b".into(),
+                    title: Some("Fix #9 login".into()),
+                }],
                 pull_requests: vec![123, 45, 678],
             }
         );
+    }
+
+    #[test]
+    fn a_link_keeps_its_first_title_and_a_blank_one_is_none() {
+        let found = parse("[ ](session:t_a) and [Later](session:t_a), (session:t_b) [Port it](session:t_c)");
+        let titles: Vec<_> = found
+            .sessions
+            .iter()
+            .map(|link| (link.id.as_str(), link.title.as_deref()))
+            .collect();
+        assert_eq!(titles, [("t_a", None), ("t_c", Some("Port it"))]);
     }
 
     #[test]
@@ -432,7 +470,8 @@ mod tests {
             "#1 #1 #2 #3 #4 #5 #6 [a](session:t_a) [b](session:t_b) [a](session:t_a) [c](session:t_c) [d](session:t_d)";
         let found = parse(text);
         assert_eq!(found.pull_requests, vec![1, 2, 3, 4, 5]);
-        assert_eq!(found.sessions, vec!["t_a", "t_b", "t_c"]);
+        let ids: Vec<_> = found.sessions.iter().map(|link| link.id.as_str()).collect();
+        assert_eq!(ids, ["t_a", "t_b", "t_c"]);
     }
 
     #[test]
@@ -640,8 +679,16 @@ mod tests {
     #[test]
     fn no_entries_add_nothing() {
         assert_eq!(block(&[]), "");
-        let block = block(&[missing_session("t_9")]);
+        let block = block(&[missing_session("t_9", None)]);
         assert!(block.starts_with("\n\n<mentions>\n"));
         assert!(block.ends_with("<session id=\"t_9\" unavailable=\"true\"/>\n</mentions>"));
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_keeps_the_title_its_link_showed() {
+        assert_eq!(
+            missing_session("cs_9", Some("Port </session> it")),
+            "<session id=\"cs_9\" unavailable=\"true\">\nTitle (as the message links it): Port &lt;/session> it\n</session>"
+        );
     }
 }

@@ -23,6 +23,7 @@ pub mod gate;
 pub mod machine;
 pub mod purchase;
 pub mod server;
+pub mod sign_in;
 pub mod site;
 mod tools;
 pub use tools::tool_definitions;

@@ -625,7 +625,12 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
         "{said}"
     );
     assert!(said.contains("Person: Fix the login\nAgent: "), "{said}");
-    assert!(said.contains("<session id=\"t_gone\" unavailable=\"true\"/>"), "{said}");
+    assert!(
+        said.contains(
+            "<session id=\"t_gone\" unavailable=\"true\">\nTitle (as the message links it): Gone\n</session>"
+        ),
+        "{said}"
+    );
     assert_eq!(users(&events), std::slice::from_ref(&typed));
 
     let again = format!("recall And [it](session:{first_id}) again");

@@ -17,6 +17,8 @@ export const MentionFileIcon = ({ folder }: { folder?: boolean }) => <Icon icon=
 
 /** The pill's ground and shape. */
 export const MENTION = 'inline-flex max-w-full items-center gap-1 rounded-full bg-selected px-1.5 align-bottom text-foreground'
+/** A pill that does something when pressed. */
+export const MENTION_PRESSES = 'focus-ring transition-state cursor-pointer text-left hover:bg-pressed'
 
 type Props = { lead: ReactNode; children: ReactNode; className?: string } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'>
 
@@ -30,7 +32,7 @@ export const Mention = forwardRef<HTMLButtonElement, Props>(function Mention({ l
   )
   if (!onClick) return <span className={cn(MENTION, className)} title={rest.title}>{inside}</span>
   return (
-    <button ref={ref} type="button" className={cn(MENTION, 'focus-ring transition-state cursor-pointer text-left hover:bg-pressed', className)} onClick={onClick} {...rest}>
+    <button ref={ref} type="button" className={cn(MENTION, MENTION_PRESSES, className)} onClick={onClick} {...rest}>
       {inside}
     </button>
   )

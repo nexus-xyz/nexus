@@ -1,12 +1,21 @@
 import { CallError } from '@shared/nexus-kit/protocol/client'
 import { inSession } from '@/models/change'
+import { notePulls } from '@/models/pullNote'
 import { runInTerminal } from '@/models/workbench/run'
 import { type Details, detailsCommand, offerOf, parseDetails, type Talk } from './details'
 import { parsePull, problem, type Pull, viewCommand } from './gh'
+import { factOf } from './fact'
 import { sourceOf } from './source'
 
 /** The pull request as its host has it now. `url` names it to a cloud session's machine. */
 export async function readPull(session: string, number: string, url?: string): Promise<Pull> {
+  const pull = await readHost(session, number, url)
+  // Each view shows the state of the newest read, whichever view asked.
+  notePulls(session, { [pull.url]: factOf(pull, Date.now()) })
+  return pull
+}
+
+async function readHost(session: string, number: string, url?: string): Promise<Pull> {
   if (sourceOf(session) === 'core') {
     // Without an address the machine takes the session's latest one: another than the page is about, and one press from a merge.
     if (!url) throw new Error(`No pull request found: this session has no #${number}.`)

@@ -2,12 +2,16 @@ import type { PullRequestNews, SessionRow } from '@shared/nexus-kit/protocol/typ
 import { useDesktop } from '@/models/desktop'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
+import { isOpen, usePullFacts } from '@/models/pullFacts'
+import { notePulls } from '@/models/pullNote'
 import { setWatch, useWatches } from '@/models/pullWatch'
 import { sendMessage, sendOnce, useLists } from '@/models/sessions'
 import { offers } from '@/models/workbench/server'
 import { call } from '@/services/platform'
 import { factsOf } from './core'
-import { arrange, covers, follow, followed, looksAt, urlsOf } from './follow'
+import { factOf } from './fact'
+import { arrange, follow, looksAt } from './engine'
+import { covers, followed, urlsOf } from './follow'
 import { type Pull, sendsItself } from './gh'
 import { type News, newsSince, troubles } from './news'
 import { readPull } from './read'
@@ -107,6 +111,21 @@ export function answered({ url, agentTold, news }: Pick<PullRequestNews, 'url' |
 const next = new Map<string, { at: number; wait: number }>()
 const numberOf = (url: string) => /(\d+)\/?$/.exec(url)?.[1]
 
+/**
+ * This computer's sessions that the watch does not look at, such as one not used for 3 days, are read now and then, so
+ * that their row does not keep a state from long ago: each one that was open at its last read, or that nobody read, once
+ * in 30 minutes, and only a few at once. Merged and closed are final, so those are not read again.
+ */
+const STALE = 30 * 60_000
+const AT_ONCE = 2
+export function isStale(session: string, row: SessionRow, facts = usePullFacts.getState()[session], now = Date.now()): boolean {
+  if (row.archived || row.where.kind !== 'local') return false
+  return urlsOf(row).some((url) => {
+    const fact = facts?.[url]
+    return !fact || (isOpen(fact.state) && now - fact.at > STALE)
+  })
+}
+
 async function look(session: string, row: SessionRow) {
   try {
     for (const number of urlsOf(row).map(numberOf)) if (number) took(session, row, await readPull(session, number))
@@ -117,26 +136,50 @@ async function look(session: string, row: SessionRow) {
   }
 }
 
+/** Reads only where they stand, for the sidebar (`readPull` keeps it): an old session is no news. */
+async function refresh(session: string, row: SessionRow) {
+  try {
+    for (const url of urlsOf(row)) {
+      const number = numberOf(url)
+      if (number) await readPull(session, number, url)
+    }
+    next.set(session, { at: Date.now() + STALE, wait: STALE })
+  } catch {
+    const wait = Math.min(Math.max(next.get(session)?.wait ?? 0, STALE) * 2, 4 * STALE)
+    next.set(session, { at: Date.now() + wait, wait })
+  }
+}
+
 function tick() {
   const { sessions } = useLists.getState()
   for (const { session, pullRequests, asked } of followed()) {
     const row = sessions.get(session)?.row
     if (row) for (const one of pullRequests) heard(session, row, factsOf(one), asked.tellsAgent)
   }
+  let spare = AT_ONCE
   for (const [session, { row }] of sessions) {
     if (urlsOf(row).length) arrange(session, row)
     // Only this computer's: asking a cloud machine would wake it.
-    if (!looksAt(session, row) || covers(session)) continue
+    const looks = looksAt(session, row)
+    if (covers(session) || (!looks && (!spare || !isStale(session, row)))) continue
     if ((next.get(session)?.at ?? 0) > Date.now() || !offers(session, 'sharedCommands')) continue
     next.set(session, { at: Infinity, wait: next.get(session)?.wait ?? EVERY })
-    void look(session, row)
+    if (looks) void look(session, row)
+    else {
+      spare--
+      void refresh(session, row)
+    }
   }
 }
 
 /** Every window follows, for what it shows. One tells the person, whichever holds the lock. */
 export function startWatch() {
   let mine = false
-  follow(() => void (mine && tick()), (news) => void (mine && answered(news)))
+  follow(
+    () => void (mine && tick()),
+    (news) => void (mine && answered(news)),
+    (state, at) => notePulls(state.session, Object.fromEntries(state.pullRequests.map((one) => [one.url, factOf(factsOf(one), at)]))),
+  )
   const run = () => {
     // The lists come a moment after the app opens: the first look is then, not half a minute later.
     const first = setInterval(() => {

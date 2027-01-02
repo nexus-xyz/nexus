@@ -302,7 +302,7 @@ process.parentPort.on('message', ({ data, ports: [port] }) => {
         .catch(() => null)
         .then((place) => toMain({ kind: 'film-place', id: message.id, place }))
     case 'tool-answer':
-      return void ready.then(({ news }) => news.answer(message.id, message.answer))
+      return void ready.then(({ news }) => news.answer(message.id, message.answer, message.error))
     case 'allow':
       return void ready.then(({ news }) => news.allow(message.session, message.request))
     case 'copied-token':

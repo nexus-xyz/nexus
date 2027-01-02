@@ -4,6 +4,8 @@ import { type Prompt, useSessionRow } from '@/models/sessions'
 import { cn } from '@/lib/cn'
 import { keysLabel } from '@/models/keys'
 import { agentName } from '@/lib/format'
+import { openTool } from '@/models/pane'
+import { platform } from '@/services/platform'
 import { askedOf, serviceCall, serviceOf, serviceTarget, toolKind, toolWords } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
 import { BoxSide, Button, Chevron, MenuItem, SplitButton } from '@/ui'
@@ -140,6 +142,25 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
   )
 }
 
+/**
+ * A command on a cloud machine opened a sign-in page in the Browser (src/main/web/signIn.ts). The person finishes it
+ * there, and the app sends the rest by itself. It waits for the person, but has nothing to allow or deny here.
+ */
+const isSignIn = (prompt: Prompt) => featureOf(prompt) === 'signIn'
+function SignIns({ session }: { session: string }) {
+  const desktop = platform().has.desktop
+  return (
+    <div className="flex min-h-8 items-center gap-2 rounded-md bg-card px-3 py-1 text-sm text-muted-foreground shadow-panel">
+      <span className="min-w-0 flex-1 truncate">{desktop ? 'A sign-in page is open in the Browser.' : 'A sign-in page waits in the Nexus desktop app.'}</span>
+      {desktop && (
+        <Button size="sm" variant="ghost" onClick={() => openTool(session, 'browser')}>
+          Show
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function useMedia(query: string) {
   const [media] = useState(() => window.matchMedia?.(query))
   return useSyncExternalStore(
@@ -148,8 +169,22 @@ function useMedia(query: string) {
   )
 }
 
+type RequestsProps = { session: string; prompts: readonly Prompt[]; agent?: string | null; quiet?: boolean; bare?: boolean }
+
+/** What the agent wants to do. A sign-in in the Browser is a line above it, not a card. */
+export function Requests(props: RequestsProps) {
+  const others = props.prompts.filter((one) => !isSignIn(one))
+  if (others.length === props.prompts.length) return <RequestList {...props} />
+  return (
+    <div className="flex min-h-0 flex-col gap-2">
+      <SignIns session={props.session} />
+      {others.length > 0 && <RequestList {...props} prompts={others} />}
+    </div>
+  )
+}
+
 /** Several requests at once: one is open, and each other is a line. `bare`: in a card that already says who needs an answer. */
-export function Requests({ session, prompts, agent, quiet: asked, bare }: { session: string; prompts: readonly Prompt[]; agent?: string | null; quiet?: boolean; bare?: boolean }) {
+function RequestList({ session, prompts, agent, quiet: asked, bare }: RequestsProps) {
   const [picked, setPicked] = useState<string>()
   // A low window has no room for a card until it is asked for.
   const low = useMedia('(max-height: 460px)')

@@ -106,7 +106,7 @@ export class Agent {
     const url = args.url === undefined ? null : webUrl(args.url)
     const opens = tool === 'browser_open' || tool === 'browser_new_tab'
     if (opens && !url) throw new Error('The browser opens http and https addresses only.')
-    let tab = args.tab === undefined ? this.#target() : (browser.find(args.tab) ?? null)
+    let tab = args.tab === undefined ? this.#target() : this.#find(args.tab)
     if (args.tab !== undefined && !tab) throw new Error('There is no such tab. Use browser_tabs.')
     if (!opens && !tab) throw new Error(NO_TAB)
 
@@ -166,16 +166,21 @@ export class Agent {
 
   #target(): Tab | null {
     const { tabs, active } = this.browser
-    if (this.#tab && tabs.includes(this.#tab) && this.#tab.used) return this.#tab
-    return active
+    if (this.#tab && tabs.includes(this.#tab) && this.#tab.used && !this.#tab.person) return this.#tab
+    return active?.person ? null : active
+  }
+  /** A tab of the person alone (`Tab.person`) is not there for the agent. */
+  #find(id: unknown): Tab | null {
+    const tab = this.browser.find(id)
+    return tab && !tab.person ? tab : null
   }
 
-  /** A tab on a host without a yes shows its host alone: its page stays the person's. */
+  /** A tab on a host without a yes shows its host alone: its page stays the person's. A tab of the person alone is not listed. */
   #tabs(word: Word) {
     const { tabs, active } = this.browser
     return {
-      active: active?.id ?? null,
-      tabs: tabs.map((tab) => {
+      active: active && !active.person ? active.id : null,
+      tabs: tabs.filter((tab) => !tab.person).map((tab) => {
         const allowed = allows(word, tab.url)
         return { tab: tab.id, url: allowed ? tab.url : (hostOf(tab.url) ?? ''), ...(allowed && { title: tab.asleep?.title ?? tab.contents.getTitle() }), active: tab === active, loading: tab.contents.isLoadingMainFrame(), agentAllowed: allowed }
       }),
@@ -283,7 +288,8 @@ export class Agent {
   revoke() {
     this.#epoch++
     this.browser.agent = { allowed: false, paused: false, doing: null, handOver: null }
-    for (const tab of this.browser.tabs) {
+    // A sign-in of the person goes on.
+    for (const tab of this.browser.tabs.filter(({ person }) => !person)) {
       tab.used = false
       if (!tab.contents.isDestroyed() && tab.contents.isLoadingMainFrame()) tab.contents.stop()
     }
