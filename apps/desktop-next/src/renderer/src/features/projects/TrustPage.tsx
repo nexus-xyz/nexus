@@ -13,7 +13,7 @@ import { trustProject } from './trustActions'
 const said = (trusted: boolean | null | undefined) => (trusted === true ? 'Trusted' : trusted === false ? "Don't trust" : 'Asks each time')
 
 /** Whether agents may use the project's own settings here, for all its folders at once or one by one. */
-export function Trust({ project }: { project: GatewayProject }) {
+export function TrustPage({ project }: { project: GatewayProject }) {
   const folders = useFolders(project.id)
   const [busy, setBusy] = useState(false)
   const all = together(folders.map(({ settings }) => settings && settings.trusted === true))
