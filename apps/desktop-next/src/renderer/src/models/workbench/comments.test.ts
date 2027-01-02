@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addComment, commentsOf, promptText, rangeLabel, removeComments } from './comments'
+import { addComment, commentsOf, commentText, promptText, rangeLabel, removeComments } from './comments'
 
 describe('diff comments', () => {
   it('names lines by the new file, or the old when only removed ones are picked', () => {
@@ -13,5 +13,12 @@ describe('diff comments', () => {
     removeComments('s', commentsOf('s').map(({ id }) => id))
     expect(commentsOf('s')).toEqual([])
     expect(promptText([], ' x ')).toBe(' x ')
+  })
+
+  it('is the same words in a box with no chips, and nothing when empty', () => {
+    const lines = [{ sign: '+' as const, text: 'x', new: 2 }]
+    addComment('t', 'a.ts', lines, 'Why?')
+    expect(commentText('a.ts', lines, ' Why? ')).toBe(promptText(commentsOf('t'), ''))
+    expect(commentText('a.ts', lines, '  ')).toBe('')
   })
 })

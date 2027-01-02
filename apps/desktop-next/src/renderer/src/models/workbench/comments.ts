@@ -64,11 +64,20 @@ export function quoteOf(lines: readonly PickedLine[]): string {
 const put = (session: string, comments: readonly Comment[]) => useCommentStore.put(session, comments.length ? comments : undefined)
 export const commentsOf = (session: string) => useCommentStore.getState()[session] ?? NONE
 
-export function addComment(session: string, path: string, lines: readonly PickedLine[], text: string, place?: string) {
+function commentOf(path: string, lines: readonly PickedLine[], text: string, place?: string): Comment | undefined {
   const comment = text.replace(/\r\n?/g, '\n').trim()
-  if (!comment || lines.length === 0) return
+  if (!comment || lines.length === 0) return undefined
   const range = place ? `${rangeLabel(lines)} ${place}` : rangeLabel(lines)
-  put(session, [...commentsOf(session), { id: crypto.randomUUID(), path, range, quote: quoteOf(lines), text: comment }])
+  return { id: crypto.randomUUID(), path, range, quote: quoteOf(lines), text: comment }
+}
+export function addComment(session: string, path: string, lines: readonly PickedLine[], text: string, place?: string) {
+  const one = commentOf(path, lines, text, place)
+  if (one) put(session, [...commentsOf(session), one])
+}
+/** The comment as the words it sends, for a message box with no chips: a bot's. Empty when there is nothing to say. */
+export const commentText = (path: string, lines: readonly PickedLine[], text: string, place?: string) => {
+  const one = commentOf(path, lines, text, place)
+  return one ? block(one) : ''
 }
 export const removeComments = (session: string, gone: readonly string[]) => put(session, commentsOf(session).filter(({ id }) => !gone.includes(id)))
 

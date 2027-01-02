@@ -6,9 +6,8 @@ import type { Terminal, TerminalChange } from '@shared/nexus-kit/protocol/types'
 import { TerminalScreen } from '@/features/terminal'
 import { failed, notify } from '@/models/notices'
 import { type CommandTab, commandsIn, statusOf, useEdits } from '@/models/workbench/commands'
-import { useNavigation } from '@/models/navigation'
+import { usePaneSession } from '@/models/ide'
 import { openTool } from '@/models/pane'
-import { sessionOf } from '@/models/sessions'
 import { offers, sayError } from '@/models/workbench/server'
 import { changeTerminal, closeTerminal, isOpen, newGroup, readTerminals, useTerminals } from '@/models/workbench/terminals'
 import { age } from '@/lib/format'
@@ -45,8 +44,8 @@ function List({ session }: { session: string }) {
   const elsewhere = needle && !rows.length ? (Object.keys(TABS) as CommandTab[]).find((id) => matching(id).length) : undefined
   const declined = tab === 'history' ? rows.filter((t) => t.state === 'declined') : []
   const [asking, setAsking] = useState(false)
-  // A detached window has no side pane to show a new shell in.
-  const inPane = useNavigation((s) => sessionOf(s.route)) === session
+  // A detached window has no side pane to show a new shell in. A bot's page has the pane of its session.
+  const inPane = usePaneSession() === session
   const newShell = inPane
     ? () => {
         openTool(session, 'terminal')

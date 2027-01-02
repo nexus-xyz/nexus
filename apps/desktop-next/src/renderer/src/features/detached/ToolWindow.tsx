@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState } from 'react'
 import { tools } from '@/models/registry'
-import { useSessionRow } from '@/models/sessions'
+import { knowApart, useLists, useSessionRow } from '@/models/sessions'
 import { useSettings } from '@/models/settings'
 import { holdTool, takeOver } from '@/models/workbench/detach'
 import { platform } from '@/services/platform'
@@ -10,6 +10,12 @@ import { lightsRoom } from '@shared/titleBar'
 /** One tool of a session, with the whole window to itself. */
 export function ToolWindow({ session, tool }: { session: string; tool: string }) {
   const row = useSessionRow(session)
+  const loaded = useLists((s) => s.loaded)
+  // A bot's one conversation is in no list: its server gives the row once the lists are in without it.
+  useEffect(() => {
+    if (row) return
+    for (const server of ['local', 'cloud'] as const) if (loaded[server]) void knowApart(server, session)
+  }, [row, loaded, session])
   const found = tools.get(tool)
   const [ready, setReady] = useState(false)
   const { has, os } = platform()
