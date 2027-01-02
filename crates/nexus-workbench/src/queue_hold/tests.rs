@@ -836,6 +836,7 @@ async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
 }
 
 mod one_owner;
+mod restart;
 mod shutdown;
 mod stop_in_line;
 mod turn_rules;
