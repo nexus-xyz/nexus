@@ -2,6 +2,7 @@ import type { WebSay } from '@shared/contract'
 import type { WebLog } from '@shared/contract'
 import { addFiles } from '@/features/composer'
 import { readDraft, writeDraft } from '@/models/drafts'
+import { draftOf } from '@/models/ide'
 import { failed, notify } from '@/models/notices'
 import { closePane, toolShown } from '@/models/pane'
 import { decode } from '@/models/workbench/bytes'
@@ -33,8 +34,9 @@ export function detach(session: string) {
 export const holdHere = (session: string) => void call('app.web.hold', { session, where: 'here' }).catch(failed("Couldn't move the Browser"))
 
 const quote = (session: string, words: string) => {
+  const draft = draftOf(session)
   // A fence of the page's own words cannot end this one.
-  writeDraft(session, `${readDraft(session)}\n~~~~\n${words.replaceAll('~~~~', '~ ~ ~ ~')}\n~~~~\n`.trimStart())
+  writeDraft(draft, `${readDraft(draft)}\n~~~~\n${words.replaceAll('~~~~', '~ ~ ~ ~')}\n~~~~\n`.trimStart())
   notify('Added to your message')
 }
 export const addLogs = (session: string, url: string, logs: WebLog[]) => quote(session, `Console of ${url}\n${logs.map((log) => `${log.level}: ${log.text}${log.source ? ` (${log.source}:${log.line})` : ''}`).join('\n')}`)

@@ -4,6 +4,7 @@ import { AppWindow, ArrowLeft, Code, Copy, Eye, FolderSearch, RotateCw, Save, Sq
 import { meant, warn, type Warned } from '@/lib/again'
 import { openSideChat } from '@/models/beside'
 import { messageBox } from '@/models/box'
+import { draftOf } from '@/models/ide'
 import { addToDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
 import { useFollowed } from '@/models/pdf'
@@ -59,10 +60,11 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
   const folder = useGit(session).data?.folder
   const whole = folder && !path.startsWith('/') ? `${folder}/${path}` : path
   const quote = useFollowed((all) => all[session])
-  /** Beside the session, or in the box for a new one. */
+  /** Beside the session, or in the box for a new one, or in the bot's box while its page is open. */
   const onAsk = (words: string) => {
-    if (!isProjectPlace(session)) return void openSideChat(session, undefined, (chat) => writeDraft(chat, words))
-    addToDraft('home', words)
+    const draft = draftOf(session)
+    if (draft === session) return void openSideChat(session, undefined, (chat) => writeDraft(chat, words))
+    addToDraft(draft, words)
     messageBox()?.focus()
   }
   // Read again drops unsaved words: it takes a second press (lib/again).

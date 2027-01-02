@@ -1,3 +1,6 @@
+import { botKey } from '@shared/botNews'
+import { addToDraft } from '../drafts'
+import { botAt } from '../ide'
 import { bySession, kept } from '../kept'
 import { scopedStore } from '../scope'
 
@@ -68,7 +71,11 @@ export function addComment(session: string, path: string, lines: readonly Picked
   const comment = text.replace(/\r\n?/g, '\n').trim()
   if (!comment || lines.length === 0) return
   const range = place ? `${rangeLabel(lines)} ${place}` : rangeLabel(lines)
-  put(session, [...commentsOf(session), { id: crypto.randomUUID(), path, range, quote: quoteOf(lines), text: comment }])
+  const one = { id: crypto.randomUUID(), path, range, quote: quoteOf(lines), text: comment }
+  // A bot's message is words only, with no chips: the comment goes into its box as the text it would send.
+  const bot = botAt(session)
+  if (bot !== undefined) return addToDraft(botKey(bot), block(one))
+  put(session, [...commentsOf(session), one])
 }
 export const removeComments = (session: string, gone: readonly string[]) => put(session, commentsOf(session).filter(({ id }) => !gone.includes(id)))
 

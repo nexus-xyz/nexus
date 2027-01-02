@@ -3,6 +3,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Camera, Globe, Monitor, MoreHorizontal, PictureInPicture2, Plus, Smartphone, SquareDashedMousePointer, SquareTerminal, RotateCw, Undo2, X } from 'lucide-react'
 import type { WebState, WebTab } from '@shared/contract'
 import { cn } from '@/lib/cn'
+import { useBotAt } from '@/models/ide'
 import { failed } from '@/models/notices'
 import { surface } from '@/models/surface'
 import { focusAddress, useAddress, useWeb } from '@/models/web'
@@ -40,6 +41,8 @@ function Open({ web, session, apart }: { web: WebState; session: string; apart: 
   const [phone, setPhone] = useState(false)
   const [logs, setLogs] = useState(false)
   const [picking, setPicking] = useState(false)
+  // A bot's message is words only: a picture has nowhere to go.
+  const wordsOnly = useBotAt(session) !== undefined
   // What was typed stays in the field until the page says where it is: `from` is the address it was typed over.
   const [sent, setSent] = useState<{ text: string; from: string }>()
   // Once the page answered, it is over: closing the last tab is then a new tab, not the old address again.
@@ -69,7 +72,7 @@ function Open({ web, session, apart }: { web: WebState; session: string; apart: 
           <IconButton {...button(phone ? 'Desktop width' : 'Phone width')} icon={phone ? Monitor : Smartphone} aria-pressed={phone} onClick={() => setPhone(!phone)} />
           <IconButton {...button(picking ? 'Stop selecting' : 'Select an element for the message')} icon={SquareDashedMousePointer} aria-pressed={picking} className="aria-pressed:bg-selected" disabled={!page || apart} onClick={pick} />
           <IconButton {...button('Console')} icon={SquareTerminal} aria-pressed={logs} className="aria-pressed:bg-selected" disabled={!page} onClick={() => setLogs(!logs)} />
-          <IconButton {...button('Add a screenshot to the message')} icon={Camera} disabled={!page || apart} onClick={() => void takePicture(session)} />
+          {!wordsOnly && <IconButton {...button('Add a screenshot to the message')} icon={Camera} disabled={!page || apart} onClick={() => void takePicture(session)} />}
           {apart ? <IconButton {...button('Return to the session')} icon={Undo2} onClick={() => holdHere(session)} /> : <IconButton {...button('Open in its own window')} icon={PictureInPicture2} onClick={() => detach(session)} />}
         </div>
         <Menu>
@@ -83,9 +86,11 @@ function Open({ web, session, apart }: { web: WebState; session: string; apart: 
             <MenuItem icon={SquareDashedMousePointer} disabled={!page || apart} onSelect={pick}>
               {picking ? 'Stop selecting' : 'Select an element for the message'}
             </MenuItem>
-            <MenuItem icon={Camera} disabled={!page || apart} onSelect={() => void takePicture(session)}>
-              Add a screenshot to the message
-            </MenuItem>
+            {!wordsOnly && (
+              <MenuItem icon={Camera} disabled={!page || apart} onSelect={() => void takePicture(session)}>
+                Add a screenshot to the message
+              </MenuItem>
+            )}
             <MenuItem icon={SquareTerminal} disabled={!page} onSelect={() => setLogs(!logs)}>
               Console
             </MenuItem>

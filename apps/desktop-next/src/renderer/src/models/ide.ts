@@ -1,3 +1,4 @@
+import { botKey } from '@shared/botNews'
 import { type Route, useNavigation } from './navigation'
 import { kept } from './kept'
 import { RAIL, useSidebarOver } from './settings'
@@ -70,6 +71,20 @@ export function usePaneSession(): string | undefined {
   const bot = useNavigation((s) => botOf(s.route))
   const place = useBotPlace((s) => botPlaceOf(bot, s))
   return session ?? place
+}
+/** The bot whose open page looks into `place`: words for the message go into its box. */
+export const botAt = (place: string) => {
+  const bot = botOf(useNavigation.getState().route)
+  return bot !== undefined && botPlaceOf(bot, useBotPlace.getState()) === place ? bot : undefined
+}
+export function useBotAt(place: string): string | undefined {
+  const bot = useNavigation((s) => botOf(s.route))
+  return useBotPlace((s) => (bot !== undefined && botPlaceOf(bot, s) === place ? bot : undefined))
+}
+/** The message box that words from the tools of `place` go into: the open bot's, New session's, or the session's. */
+export const draftOf = (place: string) => {
+  const bot = botAt(place)
+  return bot !== undefined ? botKey(bot) : isProjectPlace(place) ? 'home' : place
 }
 
 /** The place on screen: the open session, the session of the open bot, or the project that New session starts in. */

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { readDraft } from '../drafts'
+import { type Route, useNavigation } from '../navigation'
 import { addComment, commentsOf, promptText, rangeLabel, removeComments } from './comments'
+import { useBotPlace } from './place'
 
 describe('diff comments', () => {
   it('names lines by the new file, or the old when only removed ones are picked', () => {
@@ -13,5 +16,13 @@ describe('diff comments', () => {
     removeComments('s', commentsOf('s').map(({ id }) => id))
     expect(commentsOf('s')).toEqual([])
     expect(promptText([], ' x ')).toBe(' x ')
+  })
+
+  it("goes into a bot's message box as text while its page looks into the session", () => {
+    useNavigation.setState({ route: { name: 'bot', params: { bot: 'b1' } } as Route })
+    useBotPlace.setState({ bot: 'b1', session: 'b-session' })
+    addComment('b-session', 'a.ts', [{ sign: '+', text: 'x', new: 2 }], 'Why?')
+    expect(commentsOf('b-session')).toEqual([])
+    expect(readDraft('bot:b1')).toBe('In `a.ts`, line 2:\n\n```diff\n+x\n```\n\nWhy?')
   })
 })
