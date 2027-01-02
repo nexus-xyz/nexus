@@ -22,8 +22,12 @@ export default {
     run: async (page) => {
       await open(page)
       const row = page.getByRole('menuitem').filter({ has: page.getByRole('meter') }).first()
+      // At rest only the limit that ends first is there: the folded bars are hidden from the accessibility tree too.
+      assert.equal(await row.getByRole('meter').count(), 1)
       await row.hover()
-      assert.ok((await row.getByRole('meter').count()) >= 1)
+      // The bars fold out: the picture is of where they end.
+      await row.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).flatMap((one) => (one instanceof CSSTransition ? [one.finished] : []))))
+      assert.ok((await row.getByRole('meter').count()) > 1)
     },
   },
 } satisfies Shots

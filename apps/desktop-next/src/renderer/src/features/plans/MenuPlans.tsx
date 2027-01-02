@@ -34,8 +34,15 @@ function PlanItem({ one }: { one: MenuPlan }) {
   const { first } = one
   const detail = first ? (
     <>
-      <Meter used={first.used} low={first.low} label={first.name} text={limitWords(first)} className="mt-1.5 mb-0.5 in-data-[highlighted]:hidden" />
-      <LimitBars of={one.limits} old={!!one.read} className="mt-1 hidden in-data-[highlighted]:block" />
+      {/* One folds away as the other folds out, so the menu grows and shrinks instead of jumping. */}
+      <span className="highlight-fold" data-shows="rest">
+        <span className="block pt-1.5 pb-0.5">
+          <Meter used={first.used} low={first.low} label={first.name} text={limitWords(first)} />
+        </span>
+      </span>
+      <span className="highlight-fold" data-shows="highlighted">
+        <LimitBars of={one.limits} old={!!one.read} className="pt-1" />
+      </span>
     </>
   ) : one.failed ? (
     "Couldn't read the limits"
@@ -43,7 +50,7 @@ function PlanItem({ one }: { one: MenuPlan }) {
     'Limits not available'
   )
   return (
-    <MenuItem mark={<AgentMark of={one.agent} />} hint={first && <span className="in-data-[highlighted]:hidden">{first.left ? `${first.used}%` : 'Used up'}</span>} detail={detail} onSelect={() => openPlans(one.agent)}>
+    <MenuItem mark={<AgentMark of={one.agent} />} hint={first && <span className="transition-state in-data-[highlighted]:opacity-0">{first.left ? `${first.used}%` : 'Used up'}</span>} detail={detail} onSelect={() => openPlans(one.agent)}>
       {one.name}
     </MenuItem>
   )
