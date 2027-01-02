@@ -299,6 +299,28 @@ async fn a_commands_answer_about_an_incognito_session_stays_in_memory_until_its_
     assert!(!on_disk(&bench.file(), title));
 }
 
+/// A rename frees the pages of the old title: they are zeroed then, as no later delete reaches a free page.
+#[tokio::test]
+async fn a_renamed_incognito_session_leaves_no_old_title_after_another_ones_delete() {
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let id = incognito_session(&workbench, &project).await;
+    let earlier = incognito_session(&workbench, &project).await;
+    workbench.delete_thread(&earlier).await.expect("deleted");
+    let marker = "old-title-9d2f6c-incognito";
+    let retitle = |title: String| {
+        let patch = crate::ThreadPatch {
+            title: Some(title),
+            ..Default::default()
+        };
+        workbench.update(&id, patch).expect("renamed");
+    };
+    retitle(marker.repeat(27_000 / marker.len()));
+    retitle("short".into());
+    workbench.delete_thread(&id).await.expect("deleted");
+    assert!(!on_disk(&bench.file(), marker));
+}
+
 #[tokio::test]
 async fn a_failed_start_leaves_no_mark() {
     let bench = Bench::new();

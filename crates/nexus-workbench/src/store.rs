@@ -1030,6 +1030,9 @@ impl Store {
     ) -> std::result::Result<Store, layout::OpenError> {
         // Wait a moment for a lock instead of failing at once.
         db.busy_timeout(BUSY_WAIT).map_err(sql)?;
+        // Every freed page is zeroed, on each write: an update of an incognito session frees pages too, and a later
+        // delete can't reach pages that are already free (`crate::incognito`). This is the only connection that writes.
+        db.pragma_update(None, "secure_delete", true).map_err(sql)?;
         let file = match &target {
             Target::File(path) => Some(path.as_path()),
             Target::Memory(_) => None,

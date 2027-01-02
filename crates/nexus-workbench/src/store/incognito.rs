@@ -68,23 +68,19 @@ impl Store {
             .unwrap_or_else(|_| exists(&self.db).unwrap_or(true))
     }
 
-    /// Deletes incognito session `id` with all its rows, and overwrites what they held in the file: `secure_delete`
-    /// zeroes the freed pages, and a checkpoint takes them out of the write-ahead log. A reader can hold the log, and
-    /// then the session's mark stays, so the next delete or start tries again ([`crate::incognito::recover`]).
+    /// Deletes incognito session `id` with all its rows, and overwrites what they held in the file: the store's
+    /// connection always has `secure_delete`, which zeroes each freed page, and a checkpoint takes the pages out of the
+    /// write-ahead log. A reader can hold the log, and then the session's mark stays, so the next delete or start tries
+    /// again ([`crate::incognito::recover`]).
     /// `files_gone`: its files outside the store went too. Else the mark stays for good, so the next start tries again.
     pub(crate) fn delete_incognito(&self, id: &str, files_gone: bool) -> Result<()> {
-        self.db.pragma_update(None, "secure_delete", true).map_err(sql)?;
-        let deleted = self.delete_thread(id).and_then(|()| {
-            self.db
-                .execute(
-                    "update incognito_sessions set deleted = ?2 where thread_id = ?1",
-                    params![id, files_gone],
-                )
-                .map(drop)
-                .map_err(sql)
-        });
-        let _ = self.db.pragma_update(None, "secure_delete", false);
-        deleted?;
+        self.delete_thread(id)?;
+        self.db
+            .execute(
+                "update incognito_sessions set deleted = ?2 where thread_id = ?1",
+                params![id, files_gone],
+            )
+            .map_err(sql)?;
         if let Err(error) = self.truncate_log() {
             eprintln!("nexus-workbench: {id}: the incognito session's pages wait for the next try: {error}");
             return Ok(());
