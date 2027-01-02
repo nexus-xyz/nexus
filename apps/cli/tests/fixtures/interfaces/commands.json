@@ -2891,27 +2891,46 @@
     },
     {
       "name": "machines",
-      "usage": "nexus machines [list|show|sleep] [<id>]",
-      "description": "Your cloud machines in this organization, one per cloud session: their state, size and why one sleeps. Put one to sleep; the app wakes it when you use the session",
+      "usage": "nexus machines [list|show|sleep|wake|delete] [<id>…]",
+      "description": "Your cloud machines in this organization, one per cloud session: their state, size, why one sleeps and until when its disk is kept. Put one to sleep or wake it; the app also wakes it when you use the session. Delete machines by id, or in bulk by what became of their session: a bulk delete lists what it picks until --confirm DELETE",
       "flags": [],
       "examples": [
         "nexus machines",
+        "nexus machines list --orphans",
         "nexus machines show cm_…",
         "nexus machines sleep cm_…",
+        "nexus machines wake cm_…",
+        "nexus machines delete cm_… cm_…",
+        "nexus machines delete --archived --orphans --older-than 7d",
+        "nexus machines delete --sleeping --older-than 30d --confirm DELETE",
         "nexus machines --json"
       ],
       "subcommands": [
         {
           "name": "machines list",
-          "usage": "nexus machines list",
-          "description": "Your live cloud machines, one per cloud session, newest first (also plain nexus machines)",
-          "flags": [],
+          "usage": "nexus machines list [--state <state>] [--archived] [--orphans]",
+          "description": "Your cloud machines, one per cloud session, newest first (also plain nexus machines); --archived: those of archived sessions, --orphans: those whose session is deleted or gone",
+          "flags": [
+            {
+              "name": "--state",
+              "value": "<state>",
+              "description": "Only machines in this state, such as ready, sleeping or failed"
+            },
+            {
+              "name": "--archived",
+              "description": "Machines whose session is archived"
+            },
+            {
+              "name": "--orphans",
+              "description": "Machines whose session is deleted, or that have none"
+            }
+          ],
           "examples": []
         },
         {
           "name": "machines show",
           "usage": "nexus machines show <id>",
-          "description": "One machine: its session, state, size and why it sleeps",
+          "description": "One machine: its session, state, size, why it sleeps and until when its disk is kept",
           "flags": [],
           "examples": []
         },
@@ -2921,6 +2940,53 @@
           "description": "Put a machine to sleep: its disk is kept and its running time stops; the app wakes it when you use the session",
           "flags": [],
           "examples": []
+        },
+        {
+          "name": "machines wake",
+          "usage": "nexus machines wake <id>",
+          "description": "Wake a sleeping machine: it starts again from its kept disk",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "machines delete",
+          "usage": "nexus machines delete <id>...",
+          "description": "Delete these machines and their disks now; one already deleted counts as deleted",
+          "flags": [
+            {
+              "name": "--archived",
+              "description": "Machines whose session is archived"
+            },
+            {
+              "name": "--orphans",
+              "description": "Machines whose session is deleted, or that have none"
+            },
+            {
+              "name": "--sleeping",
+              "description": "Sleeping machines"
+            },
+            {
+              "name": "--older-than",
+              "value": "<age>",
+              "description": "Only machines asleep (else made) at least this long ago, such as 7d or 12h"
+            },
+            {
+              "name": "--dry-run",
+              "description": "Show what would change, change nothing"
+            },
+            {
+              "name": "--confirm",
+              "value": "<DELETE>",
+              "description": "DELETE, to delete what a bulk delete picks; without it, it only lists them"
+            }
+          ],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus machines delete --archived|--orphans|--sleeping [--older-than <age>] [--dry-run] [--confirm DELETE]",
+              "description": "Delete the machines of archived sessions, orphaned ones or sleeping ones (together: any of them), never a bot's; lists them only, until --confirm DELETE"
+            }
+          ]
         }
       ]
     },

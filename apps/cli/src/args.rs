@@ -51,6 +51,8 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "unread",
     "include-thinking",
     "archived",
+    "orphans",
+    "sleeping",
     "worktree",
     "folder",
     "read-only",
