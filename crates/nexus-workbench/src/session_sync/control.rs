@@ -826,7 +826,8 @@ mod tests {
 
     #[test]
     fn reads_continue_at_reset_from_a_phone_and_refuses_extra_fields() {
-        let action: Action = serde_json::from_str(r#"{"kind":"continueAtReset","on":false}"#).unwrap();
+        let action: Action = serde_json::from_str(r#"{"kind":"continueAtReset","on":false}"#)
+            .expect("a phone's continueAtReset command parses");
         assert!(matches!(action, Action::ContinueAtReset { on: false }));
         assert!(action.valid());
         assert!(serde_json::from_str::<Action>(r#"{"kind":"continueAtReset","on":true,"at":1}"#).is_err());
