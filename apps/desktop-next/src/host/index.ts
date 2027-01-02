@@ -285,14 +285,19 @@ function attach(windowId: number, port: MessagePortMain) {
   ports.set(windowId, port)
   port.on('message', async ({ data, ports: [opened] }) => {
     const message = data as ToHost
-    const { context, open } = await ready
+    const { context, open, bots } = await ready
     if (message.kind === 'core') return opened && open(message.server, opened)
     if (message.kind === 'speech') return opened && serveSpeech(opened, () => context.auth.gateway)
     if (message.kind !== 'req') return
     askedAt = Date.now()
     const { id, method, params } = message
+    const turn = bots.turn()
     const response: RpcResponse = await answer(method, params, context).then(
-      (value) => ({ kind: 'res', id, ok: true, value: value ?? null }) as const,
+      (value) => {
+        // What a window read of the bots, the watch need not read again.
+        if (method.startsWith('bots.')) bots.heard(method, params, value, turn)
+        return { kind: 'res', id, ok: true, value: value ?? null } as const
+      },
       (error: Error) => ({ kind: 'res', id, ok: false, error: safeRefusal(error) }) as const,
     )
     port.postMessage(response)

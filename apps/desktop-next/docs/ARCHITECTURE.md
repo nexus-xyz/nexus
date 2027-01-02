@@ -304,7 +304,9 @@ Over a limit? `DRAWS=1 npx tsx dev/draws.ts` lists what drew. Raise a limit only
 - **Ask Nexus closes at once** and its answer goes on.
 - **With the app in front, news shows as a line in it**, not as a system notification.
 - **The host reads the person's bots by the clock** (`src/shared/botWatch.ts`), because Gateway has no stream of bots.
-  It reads every 30 s, reads a quiet bot every 2 min, and reads at most 12 bots in one look.
+  It looks every 30 s while a bot works, every 60 s while one waits on the person, and every 2 min otherwise.
+  It reads a quiet bot's runs every 5 min, and at most 12 bots in one look.
+  It takes what a window read of the bots in place of its own read, so an open window adds almost no reads.
   A failed read keeps what was known, so a question does not come and go.
   Main uses this news for notifications, the badge and the tray, and the sidebar lists waiting bots under "Needs input".
   Replace it with a push from Gateway once Gateway has one.

@@ -6,11 +6,20 @@ import type { Bot, NewBotProposal, Proposal, Run } from './rest/bots'
 // failed. Gateway has no stream of bots, so the host reads it by the clock (src/host/index.ts). The made-up page of
 // `dev:web` runs it too. It never drops what it knew for a read that failed: a bot that waited waits on in the news
 // until Gateway says otherwise.
+//
+// Each read by the clock adds to what every person's app asks all day (dev/quiet.ts counts it). So it looks often only
+// while a bot works, and it takes what a window on screen read already (`heard`) in place of its own read.
 
-/** How often it looks. */
+/** How often it looks while a bot works. */
 export const TICK_MS = 30_000
-/** A bot that neither works nor waits is read this seldom. */
-export const QUIET_MS = 120_000
+/** How often it looks while a bot waits on the person: it changes when the person answers, here or on another device. */
+export const WAIT_MS = 60_000
+/** How often it looks while no bot works or waits. The list of bots is read this seldom too. */
+export const IDLE_MS = 120_000
+/** A bot that neither works nor waits: its runs are read this seldom. */
+export const QUIET_MS = 5 * 60_000
+/** New bots that bots proposed: read at each look while a bot works, else this seldom. */
+export const MADE_MS = 10 * 60_000
 /** Its setup proposals are read when its newest run changed, or this seldom. */
 const SETUP_MS = 10 * 60_000
 /** The most bots whose runs one look reads: a company with many bots is read in turns. */
@@ -48,9 +57,13 @@ const realClock: Clock = {
   },
 }
 
+const newestOf = (runs: Run[]) => runs[0] && `${runs[0].id}/${runs[0].status}`
+
 export class BotWatch {
   #reads: BotReads | undefined
   #known = new Map<string, Known>()
+  #list: { bots: Bot[]; at: number } | undefined
+  #made: { proposals: NewBotProposal[]; at: number } | undefined
   #news: BotsNews = NO_BOTS
   #said = ''
   #fails = 0
@@ -66,6 +79,8 @@ export class BotWatch {
   ) {}
 
   now = () => this.#news
+  /** The person's number now: `heard` drops the answer to a call that began for the person before. */
+  turn = () => this.#turn
 
   /** Another person, or nobody (`reads` undefined): what was known goes, and the news says so at once. */
   turnTo(reads: BotReads | undefined) {
@@ -73,6 +88,8 @@ export class BotWatch {
     this.#cancel?.()
     this.#reads = reads
     this.#known.clear()
+    this.#list = undefined
+    this.#made = undefined
     this.#fails = 0
     this.#looking = undefined
     this.#say(NO_BOTS)
@@ -84,6 +101,27 @@ export class BotWatch {
     if (this.#reads) void this.look()
   }
 
+  /**
+   * A window read one of these for the same person: it counts as the watch's own read, so the watch reads it later.
+   * Only the newest runs count: an older page of runs says nothing of how the bot is now.
+   */
+  heard(method: string, params: unknown, value: unknown, turn = this.#turn) {
+    if (!this.#reads || value == null || turn !== this.#turn) return
+    const now = this.clock.now()
+    const asked = (params ?? {}) as { bot?: string; limit?: number; before?: unknown; after?: unknown; cursor?: unknown }
+    if (method === 'bots.list' && Array.isArray(value)) this.#list = { bots: value as Bot[], at: now }
+    else if (method === 'bots.newProposals' && Array.isArray(value)) this.#made = { proposals: value as NewBotProposal[], at: now }
+    else if (method === 'bots.runs' && asked.bot && asked.limit === NEWEST && asked.before == null && asked.after == null && asked.cursor == null) {
+      const runs = (value as { runs?: Run[] }).runs
+      if (!Array.isArray(runs)) return
+      Object.assign(this.#knownOf(asked.bot), { runs, readAt: now })
+    } else if (method === 'bots.proposals' && asked.bot && Array.isArray(value)) {
+      const known = this.#knownOf(asked.bot)
+      Object.assign(known, { setup: value as Proposal[], setupOf: known.runs && newestOf(known.runs), setupAt: now })
+    } else return
+    if (this.#list) this.#say(this.#newsNow(now))
+  }
+
   look(): Promise<void> {
     return (this.#looking ??= this.#look(this.#turn).finally(() => (this.#looking = undefined)))
   }
@@ -92,9 +130,9 @@ export class BotWatch {
     const reads = this.#reads
     if (!reads) return
     this.#cancel?.()
-    let wait = TICK_MS
+    let wait: number
     try {
-      await this.#read(reads, turn)
+      wait = await this.#read(reads, turn)
       this.#fails = 0
     } catch (error) {
       if (turn !== this.#turn) return
@@ -107,37 +145,51 @@ export class BotWatch {
     if (turn === this.#turn) this.#cancel = this.clock.later(() => void this.look(), wait)
   }
 
-  async #read(reads: BotReads, turn: number) {
+  /** One look. It answers how long to wait for the next one. */
+  async #read(reads: BotReads, turn: number): Promise<number> {
     const now = this.clock.now()
-    const [bots, proposals] = await Promise.all([reads.list(), reads.newProposals().catch(() => undefined)])
-    if (turn !== this.#turn) return
+    const busy = this.#news.bots.some(({ status }) => status === 'running')
+    const fresh = this.#list && now - this.#list.at < IDLE_MS ? this.#list.bots : undefined
+    const madeDue = busy || !this.#made || now - this.#made.at >= MADE_MS
+    const [bots, made] = await Promise.all([fresh ?? reads.list(), madeDue ? reads.newProposals().catch(() => undefined) : undefined])
+    if (turn !== this.#turn) return IDLE_MS
+    if (!fresh) this.#list = { bots, at: now }
+    if (made) this.#made = { proposals: made, at: now }
     for (const id of this.#known.keys()) if (!bots.some((bot) => bot.id === id)) this.#known.delete(id)
     const due = bots.filter((bot) => !bot.nexus && this.#due(bot, now)).sort((a, b) => (this.#known.get(a.id)?.readAt ?? 0) - (this.#known.get(b.id)?.readAt ?? 0))
     await Promise.all(due.slice(0, READS_PER_LOOK).map((bot) => this.#readBot(reads, bot, now)))
-    if (turn !== this.#turn) return
+    if (turn !== this.#turn) return IDLE_MS
     // A failed read of the new bots keeps the asks that were known.
-    const open = proposals ? proposals.filter(({ state }) => state === 'open') : undefined
-    this.#say({ loaded: true, bots: bots.map((bot) => this.#newsOf(bot, open, now)) })
+    const news = this.#newsNow(now, madeDue && !made)
+    this.#say(news)
+    if (news.bots.some(({ status }) => status === 'running') || due.length > READS_PER_LOOK) return TICK_MS
+    return news.bots.some(({ status }) => status === 'you') ? WAIT_MS : IDLE_MS
   }
 
   #due(bot: Bot, now: number) {
     const known = this.#known.get(bot.id)
     if (!known?.runs) return !bot.paused || !known
     const status = statusOf(bot, known.runs, now)
-    return status === 'running' || status === 'you' || now - known.readAt >= QUIET_MS
+    const age = now - known.readAt
+    return status === 'running' ? age >= TICK_MS / 2 : status === 'you' ? age >= WAIT_MS / 2 : age >= QUIET_MS
+  }
+
+  #knownOf(bot: string): Known {
+    const known = this.#known.get(bot) ?? { readAt: 0, setupAt: -Infinity, setup: [] }
+    this.#known.set(bot, known)
+    return known
   }
 
   /** A read that fails keeps what was known of the bot. */
   async #readBot(reads: BotReads, bot: Bot, now: number) {
-    const known: Known = this.#known.get(bot.id) ?? { readAt: 0, setupAt: -Infinity, setup: [] }
-    this.#known.set(bot.id, known)
+    const known = this.#knownOf(bot.id)
     try {
       known.runs = await reads.runs(bot.id)
       known.readAt = now
     } catch {
       return
     }
-    const newest = known.runs[0] && `${known.runs[0].id}/${known.runs[0].status}`
+    const newest = newestOf(known.runs)
     if (newest === known.setupOf && now - known.setupAt < SETUP_MS) return
     try {
       known.setup = await reads.proposals(bot.id)
@@ -146,6 +198,12 @@ export class BotWatch {
     } catch {
       // An older Gateway, or a bot whose setup this person can't read.
     }
+  }
+
+  /** `unread`: the new bots could not be read this time. */
+  #newsNow(now: number, unread = false): BotsNews {
+    const open = unread ? undefined : this.#made?.proposals.filter(({ state }) => state === 'open')
+    return { loaded: true, bots: (this.#list?.bots ?? []).map((bot) => this.#newsOf(bot, open, now)) }
   }
 
   #newsOf(bot: Bot, proposals: NewBotProposal[] | undefined, now: number): BotNews {
