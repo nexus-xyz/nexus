@@ -3,8 +3,12 @@ import { useState } from 'react'
 import type { GatewayProject } from '@shared/rest/projects'
 import { Loaded, Note, Row, Section, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
+import { addToDraft, readDraft } from '@/models/drafts'
+import { navigate } from '@/models/navigation'
 import { Button, Textarea } from '@/ui'
+import { Markdown } from '@/ui/Markdown'
 import { Head } from './Head'
+import { instructionsPrompt } from './words'
 
 /** What every session of the project reads first. */
 export function Instructions({ project }: { project: GatewayProject }) {
@@ -12,14 +16,27 @@ export function Instructions({ project }: { project: GatewayProject }) {
   const [text, setText] = useState<string>()
   const { save, status, busy } = useSave(['project-instructions', project.id])
   const data = read.data
-  const edit = project.admin && data && text === undefined && (
-    <Button size="sm" onClick={() => setText(data.text)}>
-      {data.text ? 'Edit' : 'Write instructions'}
-    </Button>
+  const draft = () => {
+    const prompt = instructionsPrompt(project, data?.text ?? '')
+    // What the person was writing there stays, over it.
+    if (!readDraft('home').includes(prompt)) addToDraft('home', prompt)
+    navigate('home', { project: project.id })
+  }
+  const edit = data && text === undefined && (
+    <>
+      <Button size="sm" variant="ghost" onClick={draft}>
+        Draft in a session
+      </Button>
+      {project.admin && (
+        <Button size="sm" onClick={() => setText(data.text)}>
+          {data.text ? 'Edit' : 'Write instructions'}
+        </Button>
+      )}
+    </>
   )
   return (
     <>
-      <Head title="Instructions" hint="Every session in this project reads these first." action={<>{text === undefined && status}{edit}</>} />
+      <Head title="Instructions" hint="Every session in this project reads these first, before each repository's own agent files." action={<>{text === undefined && status}{edit}</>} />
       <Loaded query={read} what="the instructions" isEmpty={(found) => found === null} empty={<Note>Project instructions aren&apos;t available in this organization.</Note>}>
         {(found) => (
           <Section>
@@ -37,7 +54,9 @@ export function Instructions({ project }: { project: GatewayProject }) {
                 </div>
               </div>
             ) : found?.text ? (
-              <p className="selectable py-3 whitespace-pre-wrap">{found.text}</p>
+              <div className="selectable py-3 text-base">
+                <Markdown text={found.text} />
+              </div>
             ) : (
               <Row label="No instructions yet" hint="Describe how to work in this project: commands to run, conventions to follow, who to ask." />
             )}

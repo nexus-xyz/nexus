@@ -7,10 +7,9 @@ import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { age } from '@/lib/format'
 import { Skeleton } from '@/ui'
-import { setupWords } from './words'
+import { setupTone, setupWords } from './words'
 
 type Tone = 'good' | 'waiting' | 'bad' | 'quiet'
-const TONES = { success: 'good', info: 'waiting', danger: 'bad', neutral: 'quiet' } as const
 
 /** One fact of the project, as a tile that opens its page. Undefined `value`: it is still being read. */
 export function Tile({ name, tone, value, detail, onOpen }: { name: string; tone: Tone; value?: string; detail?: ReactNode; onOpen(): void }) {
@@ -42,7 +41,7 @@ export function Ready({ project, children }: { project: GatewayProject; children
       <div className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-3">
         <Tile
           name="Setup"
-          tone={words ? TONES[words.tone] : 'quiet'}
+          tone={words ? setupTone[words.tone] : 'quiet'}
           value={setupQuery.isError ? failed : words?.label}
           detail={setup && [setup.version ? `Version ${setup.version}` : 'The Nexus default', checked && (checked === 'now' ? 'checked just now' : `checked ${checked} ago`)].filter(Boolean).join(' · ')}
           onOpen={() => open('setup')}

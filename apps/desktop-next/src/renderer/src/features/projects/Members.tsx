@@ -3,8 +3,9 @@ import { X } from 'lucide-react'
 import { useState } from 'react'
 import type { Candidate, GatewayProject, ProjectMember, Role } from '@shared/rest/projects'
 import { PersonAvatar } from '@/features/faces'
-import { confirm, Loaded, Note, Row, Section, useSave } from '@/features/settings'
+import { confirm, Loaded, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
+import { useSignedIn } from '@/models/account'
 import { call } from '@/services/platform'
 import { Button, IconButton, Select } from '@/ui'
 import { Checklist } from './Checklist'
@@ -20,27 +21,37 @@ export function Members({ project }: { project: GatewayProject }) {
   const { orgName } = useAccess()
   const members = useQuery({ queryKey: ['project-members', project.id], queryFn: () => call('projects.members', { project: project.id }), retry: false, enabled: !project.personal })
   const people = useQuery({ queryKey: ['project-candidates'], queryFn: () => call('projects.candidates'), retry: false, enabled: !project.personal })
-  const head = <Head title="Members" hint="Members see the project's sessions and start their own with its setup and secrets." />
-  if (project.personal)
-    return (
-      <>
-        {head}
-        <Note>{project.name} is a personal project, so it has no members. Only you see its sessions.</Note>
-      </>
-    )
+  const org = orgName || 'the organization'
   return (
     <>
-      {head}
-      <Loaded query={members} what="the members">
-        {(rows) => (
-          <>
-            <List project={project} rows={rows} people={people.data ?? []} />
-            {project.admin && <Add project={project} rows={rows} people={people} />}
-            <p className="px-1 text-sm text-muted-foreground">Admins change members, setup and secrets. The owners and admins of {orgName || 'the organization'} are admins of every project. Access to each repository is still set on GitHub.</p>
-          </>
-        )}
-      </Loaded>
+      <Head title="Members" hint="Members see the project's sessions and start their own with its setup and secrets." />
+      {project.personal ? (
+        <Alone project={project} org={org} />
+      ) : (
+        <Loaded query={members} what="the members">
+          {(rows) => (
+            <>
+              <List project={project} rows={rows} people={people.data ?? []} />
+              {project.admin && <Add project={project} rows={rows} people={people} />}
+              <p className="px-1 text-hint text-pretty text-muted-foreground">Admins change members, setup, secrets and instructions. The owners and admins of {org} are admins of every project. Access to each repository is still set on GitHub.</p>
+            </>
+          )}
+        </Loaded>
+      )}
     </>
+  )
+}
+
+/** A personal project: the person, and why no one else is here. */
+function Alone({ project, org }: { project: GatewayProject; org: string }) {
+  const account = useSignedIn()
+  const { userId } = useAccess()
+  const name = account?.userName ?? account?.email ?? 'You'
+  return (
+    <Section>
+      <Row lead={<PersonAvatar person={userId || undefined} name={name} />} label="You" hint="Owner" />
+      <Row label="No one else" hint={`${project.name} is a personal project, so only you see its sessions. To work on it with others, create a project for ${org} with the same repositories.`} />
+    </Section>
   )
 }
 
