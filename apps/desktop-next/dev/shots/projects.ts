@@ -167,6 +167,37 @@ export default {
       await page.getByRole('button', { name: 'More for docs' }).last().click()
     },
   },
+  // Trust and memory of the project's folders here, set for all of them at once.
+  trust: {
+    world: 'clones',
+    path: at('trust'),
+    run: async (page) => {
+      await page.getByRole('heading', { name: 'Trust', exact: true }).waitFor()
+      await page.getByText(/Trust goes to this project's cloud machines|folders is on this computer yet/).waitFor()
+    },
+  },
+  // Once a repository is cloned here, its folder has its own row, and the project's switch speaks for all of them.
+  'trust-cloned': {
+    world: 'clones',
+    path: at('here'),
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Clone acme/docs' }).click()
+      await page.getByRole('button', { name: 'Clone', exact: true }).click()
+      await page.getByRole('button', { name: 'New session in docs', exact: true }).last().waitFor()
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await page.getByRole('navigation', { name: 'Project settings' }).getByRole('button', { name: 'Trust', exact: true }).click()
+      await page.getByRole('switch', { name: 'Trust docs', exact: true }).click()
+      await page.getByRole('region', { name: 'Folders on this computer' }).getByText('Trusted', { exact: true }).waitFor()
+    },
+  },
+  memory: {
+    world: 'clones',
+    path: at('memory'),
+    run: async (page) => {
+      await page.getByRole('heading', { name: 'Memory', exact: true }).waitFor()
+      await page.getByRole('region', { name: /^(Notes|No notes yet|\d+ notes?)$/ }).last().waitFor()
+    },
+  },
   'here-narrow': { world: 'clones', path: at('here'), size: [560, 700], run: (page) => page.getByText('Not on this computer').waitFor() },
   cloning: {
     world: 'clones',

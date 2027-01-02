@@ -149,6 +149,13 @@ export function setupPrompt({ name, repos }: Pick<GatewayProject, 'name' | 'repo
   return `Read the repositories of the project ${name}${repos.length ? ` (${repos.map((repo) => repo.name).join(', ')})` : ''} and draft its cloud setup script. It runs in bash, in the project's folder, where each repository is a folder by its name, before the agent starts. Give the whole script, for a project admin to save.`
 }
 
+/** The shared notes for the project's repositories, newest first as they come. A note's place names its repository as
+ *  `owner/repo`, or its key ends so (`github.com/owner/repo`). */
+export function notesOf<N extends { place: { kind: string; repository?: string }; placeName?: string | null }>(repos: readonly { name: string }[], notes: readonly N[]): N[] {
+  const names = repos.map(({ name }) => name.toLowerCase())
+  return notes.filter(({ place, placeName }) => place.kind === 'repository' && names.some((name) => placeName?.toLowerCase() === name || place.repository?.toLowerCase().endsWith(`/${name}`)))
+}
+
 /** What a session is asked to draft the project's instructions. Nothing is sent until the person sends it. */
 export function instructionsPrompt({ name, repos }: Pick<GatewayProject, 'name' | 'repos'>, now: string): string {
   const where = repos.length ? ` (${repos.map((repo) => repo.name).join(', ')})` : ''

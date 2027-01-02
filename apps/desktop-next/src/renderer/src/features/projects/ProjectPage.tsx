@@ -11,13 +11,15 @@ import { ReadOnly } from './Head'
 import { Here } from './Here'
 import { Instructions } from './Instructions'
 import { Members } from './Members'
+import { Memory } from './Memory'
 import { Repositories } from './Repositories'
 import { Secrets } from './Secrets'
 import { SectionNav, SectionPick } from './SectionNav'
 import { sectionOf } from './sections'
 import { Setup } from './Setup'
+import { Trust } from './Trust'
 
-const VIEWS: Record<string, ComponentType<{ project: GatewayProject }>> = { general: General, repositories: Repositories, members: Members, setup: Setup, secrets: Secrets, instructions: Instructions, here: Here }
+const VIEWS: Record<string, ComponentType<{ project: GatewayProject }>> = { general: General, repositories: Repositories, members: Members, setup: Setup, secrets: Secrets, instructions: Instructions, memory: Memory, trust: Trust, here: Here }
 
 /** A project that Gateway keeps: what its sessions share, and who is in it. One page for each, in a list beside it. */
 export function ProjectPage({ project: id, tab }: { project: string; tab?: string }) {
@@ -45,7 +47,7 @@ export function ProjectPage({ project: id, tab }: { project: string; tab?: strin
             <SectionPick shown={shown} local={local} onPick={pick} />
             <Loaded query={project} what="this project">
               {(data) => (
-                <ReadOnly.Provider value={!data.admin && shown.id !== 'here'}>
+                <ReadOnly.Provider value={!data.admin && !shown.local}>
                   <Shown project={data} />
                 </ReadOnly.Provider>
               )}
