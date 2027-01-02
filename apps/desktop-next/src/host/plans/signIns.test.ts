@@ -16,6 +16,8 @@ let answers: Record<string, object | Error>
 let given: { machine: string; account: string }[]
 let gives: Given | Error
 let now: number
+/** The machines as Gateway reads them, by id. One not named here is up. */
+let machines: Record<string, { state: string; hostOnline: boolean }>
 beforeEach(() => {
   entries = []
   gets = []
@@ -24,12 +26,15 @@ beforeEach(() => {
   given = []
   gives = 'given'
   now = 1_000_000
+  machines = {}
   said.length = 0
 })
 
+const MACHINE = '/v1/cloud/machines/'
 const gateway = {
   get: async (path: string) => {
     gets.push(path)
+    if (path.startsWith(MACHINE)) return machines[path.slice(MACHINE.length)] ?? { state: 'ready', hostOnline: true }
     return { entries, legacyWaiting: false }
   },
   post: async (path: string, body: Record<string, unknown>) => {
@@ -57,7 +62,7 @@ it('reserves a new bot its machine, gives it the login of the account the server
   entries = [{ kind: 'generation', botId: 'bot_1', machineId: null, accountId: null, enrolled: true }]
   answers['/v1/bots/bot_1/conversation/sign-in'] = { generation: 1, machineId: 'cm_1', accountId: 'apr_1' }
   expect(await signIns().look(gateway)).toEqual(['bot_1'])
-  expect(gets).toEqual(['/v1/bots/plan/sign-ins?nexusChats=true'])
+  expect(gets).toEqual(['/v1/bots/plan/sign-ins?nexusChats=true', '/v1/cloud/machines/cm_1'])
   expect(given).toEqual([{ machine: 'cm_1', account: 'apr_1' }])
   expect(posts).toEqual([
     { path: '/v1/bots/bot_1/conversation/sign-in', body: { accountId: 'apr_1' } },
@@ -109,6 +114,44 @@ it('a machine that is still coming up is tried again after a wait, and the log s
   now += 2 * FIRST_WAIT_MS
   expect(await looks.look(gateway)).toEqual(['bot_1'])
   expect(said.at(-1)).toEqual(['info', "a bot's machine got its plan after all"])
+})
+
+it('wakes a reserved machine that fell asleep before it got the login, then signs it in once it is up', async () => {
+  entries = [{ kind: 'generation', botId: 'bot_1', generation: 1, machineId: 'cm_1', accountId: 'apr_1', enrolled: true }]
+  machines.cm_1 = { state: 'sleeping', hostOnline: false }
+  const looks = signIns()
+  expect(await looks.look(gateway)).toEqual([])
+  expect(posts).toEqual([{ path: '/v1/cloud/machines/cm_1/wake', body: {} }])
+  expect(given).toEqual([])
+  expect(said).toEqual([['info', "a bot's machine did not get its plan: its machine is still coming up"]])
+  machines.cm_1 = { state: 'ready', hostOnline: true }
+  now += FIRST_WAIT_MS
+  expect(await looks.look(gateway)).toEqual(['bot_1'])
+  expect(given).toEqual([{ machine: 'cm_1', account: 'apr_1' }])
+  expect(posts.at(-1)?.path).toEqual('/v1/bots/bot_1/conversation/signed-in')
+})
+
+it('a machine that keeps coming up is tried at every look, so it never waits long enough to fall asleep', async () => {
+  entries = [{ kind: 'generation', botId: 'bot_1', generation: 1, machineId: 'cm_1', accountId: 'apr_1', enrolled: true }]
+  machines.cm_1 = { state: 'ready', hostOnline: false }
+  const looks = signIns()
+  for (let time = 0; time < 6; time++) {
+    const before = gets.length
+    await looks.look(gateway)
+    expect(gets.slice(before)).toContain('/v1/cloud/machines/cm_1')
+    now += FIRST_WAIT_MS
+  }
+  expect(posts).toEqual([])
+  expect(said).toHaveLength(1)
+})
+
+it('a machine that is gone gets nothing, and says so', async () => {
+  entries = [{ kind: 'generation', botId: 'bot_1', generation: 1, machineId: 'cm_1', accountId: 'apr_1', enrolled: true }]
+  machines.cm_1 = { state: 'gone', hostOnline: false }
+  expect(await signIns().look(gateway)).toEqual([])
+  expect(given).toEqual([])
+  expect(posts).toEqual([])
+  expect(said).toEqual([['warn', "a bot's machine did not get its plan: its machine is gone"]])
 })
 
 it('says why a hand-over failed, once for each new reason, and waits longer each time up to a limit', async () => {

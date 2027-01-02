@@ -14,8 +14,12 @@ import { log } from '../log'
 // server names, then says so (`…/conversation/signed-in`, or a worker's `…/workers/{session}/signed-in`). A server
 // that does not know chats lists none, and its Nexus chats run per run.
 //
-// A hand-over that fails waits before the next try, longer each time, and the log says why once for each new reason.
-// A machine that is still coming up is the usual first answer: the log says so once, at info.
+// The server wakes a bot's machine only for a turn, and it delivers no turn before the machine has the login. So a
+// reserved machine that went to sleep before it got the login sleeps for good, unless this app wakes it. Each try
+// reads the machine first, and wakes it when it sleeps.
+//
+// A machine that is coming up is tried again at the next look, with no longer wait. Any other failure waits before the
+// next try, longer each time. The log says why once for each new reason.
 
 /** Why a machine did not get the login from this computer. */
 export type Refusal =
@@ -75,6 +79,16 @@ class Failed extends Error {
   }
 }
 
+/** The machine is asleep, waking, or its host is not connected yet. */
+class ComingUp extends Failed {
+  constructor() {
+    super('its machine is still coming up')
+  }
+}
+
+const ASLEEP = ['sleeping', 'stopping']
+const GONE = ['failed', 'gone']
+
 export class SignIns {
   /** The bots, chats and workers whose sign-in runs now: one at a time each. */
   readonly #running = new Set<string>()
@@ -117,20 +131,21 @@ export class SignIns {
     return done
   }
 
-  /** Waits longer after each failure in a row, and logs a reason once, when it is new. */
+  /** Waits longer after each failure in a row, and logs a reason once, when it is new. A machine that is coming up is
+   *  tried again at the next look: a longer wait would let it fall asleep again first. */
   #failed(entry: Entry, key: string, error: unknown) {
-    const why = error instanceof Failed ? error.why : error instanceof GatewayError ? `${error.code ?? error.status}` : error instanceof Error ? error.message : 'unknown'
+    const comingUp = error instanceof ComingUp || (error instanceof GatewayError && error.code === 'host_offline')
+    const why = comingUp ? new ComingUp().why : error instanceof Failed ? error.why : error instanceof GatewayError ? `${error.code ?? error.status}` : error instanceof Error ? error.message : 'unknown'
     const before = this.#failing.get(key)
-    const times = (before?.times ?? 0) + 1
+    const times = comingUp ? 1 : (before?.times ?? 0) + 1
     this.#failing.set(key, { why, times, until: this.now() + Math.min(FIRST_WAIT_MS * 2 ** (times - 1), MOST_WAIT_MS) })
     if (before?.why === why) return
-    const comingUp = error instanceof GatewayError && error.code === 'host_offline'
-    log(comingUp ? 'info' : 'warn', `${whose(entry)} did not get its plan: ${comingUp ? 'its machine is still coming up' : why}`)
+    log(comingUp ? 'info' : 'warn', `${whose(entry)} did not get its plan: ${why}`)
   }
 
   async #signIn(gateway: Gateway, entry: Entry): Promise<void> {
     if (entry.kind === 'worker') {
-      await this.#give(entry.machine, entry.account)
+      await this.#give(gateway, entry.machine, entry.account)
       await gateway.post(`/v1/bots/${seg(entry.bot)}/workers/${seg(entry.session)}/signed-in`, { machineId: entry.machine, accountId: entry.account }, {})
       return
     }
@@ -143,14 +158,33 @@ export class SignIns {
       ;[generation, machine, account] = [num(reserved.generation), str(reserved.machineId), str(reserved.accountId)]
       if (generation === undefined || !machine || !account) throw new Failed('the server reserved no machine')
     }
-    await this.#give(machine, account)
+    await this.#give(gateway, machine, account)
     await gateway.post(`/v1/bots/${seg(entry.bot)}/conversation/signed-in`, { generation, machineId: machine, accountId: account, ...chat }, {})
   }
 
-  async #give(machine: string, account: string): Promise<void> {
+  async #give(gateway: Gateway, machine: string, account: string): Promise<void> {
+    await awake(gateway, machine)
     const given = await this.plans.give(machine, account)
     if (given !== 'given') throw new Failed(REFUSALS[given])
   }
+}
+
+/** Returns once `machine`'s host is connected. A machine that sleeps is woken, and the next look tries again. */
+async function awake(gateway: Gateway, machine: string): Promise<void> {
+  const path = `/v1/cloud/machines/${seg(machine)}`
+  const found = obj(await gateway.get(path))
+  const state = str(found.state)
+  if (state === 'ready' && found.hostOnline !== false) return
+  if (GONE.includes(state)) throw new Failed(`its machine is ${state}`)
+  if (ASLEEP.includes(state)) {
+    try {
+      await gateway.post(`${path}/wake`, {}, {})
+    } catch (error) {
+      // Still on its way to sleep: the next look wakes it.
+      if (!(error instanceof GatewayError && error.code === 'cloud_machine_stopping')) throw error
+    }
+  }
+  throw new ComingUp()
 }
 
 const REFUSALS: Record<Refusal, string> = {
