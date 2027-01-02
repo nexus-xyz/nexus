@@ -191,3 +191,20 @@ it('while the server does not say which way it takes, nothing goes', async () =>
   await quiet()
   expect(calls).toEqual([])
 })
+it('a connection that Gateway refuses fails with its status and code, not only "Unexpected server response"', async () => {
+  const { createServer } = await import('node:http')
+  const { giveClaude } = await import('./machine')
+  const refusing = createServer()
+  refusing.on('upgrade', (_request, socket) => {
+    const body = JSON.stringify({ error: { code: 'host_offline', message: 'not yet' } })
+    socket.end(`HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`)
+  })
+  await new Promise<void>((resolve) => refusing.listen(0, '127.0.0.1', resolve))
+  const at = `http://127.0.0.1:${(refusing.address() as { port: number }).port}`
+  const gateway = new Gateway({ base: at, token: 'nexus-token', client: 'test/1' })
+  try {
+    await expect(giveClaude(gateway, 'cm_1', PlanToken.of(SECRET)!)).rejects.toMatchObject({ status: 409, code: 'host_offline' })
+  } finally {
+    refusing.close()
+  }
+})
