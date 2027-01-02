@@ -35,9 +35,10 @@ interface Props {
   wanted?: boolean
   /** Only for a reply that the thread service identified. Names and handles can be copied. */
   answer?: boolean
+  thinking?: boolean
 }
 
-export const Message = memo(function Message({ message, info, onReply, replies = 0, wanted, answer }: Props) {
+export const Message = memo(function Message({ message, info, onReply, replies = 0, wanted, answer, thinking }: Props) {
   const [editing, setEditing] = useState<string>()
   const [deleting, setDeleting] = useState(false)
   const { author, actor, deleted, text } = message
@@ -107,6 +108,10 @@ export const Message = memo(function Message({ message, info, onReply, replies =
                 Cancel
               </Button>
             </div>
+          </div>
+        ) : answer && thinking ? (
+          <div className="text-base" role="status">
+            <span className="shimmer">{text}</span>
           </div>
         ) : (
           <div className="selectable text-base">
