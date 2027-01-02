@@ -2693,6 +2693,8 @@ pub struct LoggedThread {
     /// Whether this build knows its agent and route. An unknown session is still in the store, but this build does
     /// not read its events.
     pub known: bool,
+    /// Whether Gateway owns it: a bot's one long conversation ([`crate::bot_turns`]).
+    pub gateway_owned: bool,
 }
 
 /// A stored event with its body's text ([`Reader::event_texts_after`]).
@@ -2707,16 +2709,19 @@ fn logged_threads(db: &Connection) -> Result<Vec<LoggedThread>> {
     let mut statement = db
         .prepare(
             "select id, archived, coalesce((select max(seq) from events where events.thread_id = threads.id), 0),
-             known_identity(agent, via) from main.threads threads",
+             known_identity(agent, via),
+             exists (select 1 from thread_owner o where o.thread_id = threads.id and o.owner = ?1)
+             from main.threads threads",
         )
         .map_err(sql)?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([crate::bot_turns::OWNER_GATEWAY], |row| {
             Ok(LoggedThread {
                 id: row.get(0)?,
                 archived: row.get(1)?,
                 last_seq: row.get(2)?,
                 known: row.get(3)?,
+                gateway_owned: row.get(4)?,
             })
         })
         .map_err(sql)?;
