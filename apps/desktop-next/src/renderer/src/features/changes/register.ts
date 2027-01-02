@@ -1,9 +1,8 @@
 import { FileDiff } from 'lucide-react'
-import { useNavigation } from '@/models/navigation'
 import { toggleTool } from '@/models/pane'
 import type { FileDiff as Diff } from '@shared/nexus-kit/protocol/types'
 import { defineCommand, defineOverlay, defineSlot, defineTool, part } from '@/models/registry'
-import { sessionOf } from '@/models/sessions'
+import { paneSessionNow } from '@/models/ide'
 import { CommentChips } from './components/CommentChips'
 
 declare module '@/models/registry' {
@@ -17,7 +16,7 @@ declare module '@/models/registry' {
 defineOverlay({ id: 'discard', component: part(() => import('./components/Discard').then((m) => m.Discard)) })
 defineOverlay({ id: 'merge-back', component: part(() => import('./components/MergeBack').then((m) => m.MergeBack)) })
 
-const open = () => sessionOf(useNavigation.getState().route)
+const open = paneSessionNow
 
 defineTool({ id: 'changes', label: 'Changes', icon: FileDiff, order: 10, component: part(() => import('./components/Changes').then((m) => m.Changes)) })
 defineSlot({ slot: 'session.tray', id: 'changes.comments', order: 90, component: CommentChips })

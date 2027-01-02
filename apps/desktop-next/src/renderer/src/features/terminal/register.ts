@@ -13,6 +13,7 @@ const has = () => {
 const group = 'Session'
 
 defineSlot({ slot: 'session.header', id: 'terminal', order: 850, component: PanelButton })
+defineSlot({ slot: 'bot.header', id: 'terminal.bot', order: 850, component: PanelButton })
 defineCommand({
   id: 'terminal.toggle',
   label: 'Show or hide the terminal',

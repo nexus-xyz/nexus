@@ -1,7 +1,7 @@
 import { keyCaps } from '@/models/keys'
 import { type CSSProperties, Suspense, useEffect, useState } from 'react'
 import { ExternalLink, Maximize2, Minimize2, X } from 'lucide-react'
-import { useIsIde } from '@/models/ide'
+import { useIdeOn } from '@/models/ide'
 import { closePane, setMaximized, setSessionPaneWidth, useMaximized, useSessionPaneWidth } from '@/models/pane'
 import { part, tools } from '@/models/registry'
 import { PANE, setPaneWidth, usePhone, useSettings } from '@/models/settings'
@@ -23,7 +23,7 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
   const width = useSessionPaneWidth(session) ?? usual
   const max = useMaximized(session)
   const Tool = tools.get(tool)?.component
-  const ide = useIsIde(session)
+  const ide = useIdeOn(session)
   const phone = usePhone()
   useEffect(() => {
     seen(session, tool)

@@ -1,4 +1,4 @@
-import { isIde, useIsIde } from '@/models/ide'
+import { ideOn, useIdeOn } from '@/models/ide'
 import { CLOSABLE } from '@/models/pane'
 import { type Tool, tools } from '@/models/registry'
 import { useHasMachine, useLive, useProject, useSessionRow } from '@/models/sessions'
@@ -12,10 +12,10 @@ import { isCommand, useTerminals } from '@/models/workbench/terminals'
 export function useTools(session: string): readonly Tool[] {
   // Drawn again when the session gets a machine.
   useHasMachine(session)
-  return inOrder(tools.use(), session, useIsIde(session))
+  return inOrder(tools.use(), session, useIdeOn(session))
 }
 /** The same, outside of a component. The shortcuts count in this order too. */
-export const toolsOf = (session: string) => inOrder(tools.all(), session, isIde(session))
+export const toolsOf = (session: string) => inOrder(tools.all(), session, ideOn(session))
 
 /** The IDE shows the files itself. */
 function inOrder(every: readonly Tool[], session: string, ide: boolean): readonly Tool[] {

@@ -8,7 +8,7 @@ export { discardMessage, pausedHere, retryMessage, sendHeld, type SentUp, takeBa
 export { addSection, arrangeBy, fileSessions, orderGroups, orderSessions, removeSection, renameSection, sectionOf, toggleFamily, toggleGroup, togglePinnedProject, toggleShowAll, useArrangement } from './arrangement'
 export { hasEnded } from './over'
 export { readEnd } from './tail'
-export { familyOf, hasMachine, isListed, isReadOnly, type Known, knownSession, readCloudProjects, readProjects, retryLists, useFamily, useHasMachine, useIsSideChat, useLists, useProject, useReadOnly, useServerOf, useSessionRow } from './lists'
+export { familyOf, hasMachine, isListed, isReadOnly, type Known, knownSession, knowApart, readCloudProjects, readProjects, retryLists, useFamily, useHasMachine, useIsSideChat, useLists, useProject, useReadOnly, useServerOf, useSessionRow } from './lists'
 export { openAgain, keepLive, type LiveSession, liveNow, type Prompt, readAhead, readBack, readOn, rowAt, useLive, useWantedMessage, useWhole } from './live'
 export { endWaited, useNeverRan, useWaited, type Waited } from './waited'
 export { lostNow, settleLost, useLost } from './lost'

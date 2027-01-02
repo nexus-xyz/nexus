@@ -8,7 +8,7 @@ import { isStart } from './sessions/starts'
 import { bringBack, isElsewhere, useElsewhere } from './workbench/detach'
 import { filesView, setFilesView } from './workbench/files'
 import { useWindowWidth } from './workbench/panel'
-import { isProjectPlace, placeOfProject, useHomeProject } from './workbench/place'
+import { botPlaceOf, isProjectPlace, placeOfProject, useBotPlace, useHomeProject } from './workbench/place'
 
 // The IDE: the files and the editor take the page, with the session beside them. Which places
 // have it open, and the widths, stay on this device.
@@ -60,22 +60,40 @@ export const setIdeSizes = (change: Partial<IdeSizes>) => sizes.put(ALL, { ...id
 export const isIde = (place: string | undefined) => place !== undefined && !!open.getState()[place]
 export const useIsIde = (place: string | undefined) => open((all) => place !== undefined && !!all[place])
 
-/** The place on screen: the open session, or the project that New session starts in. */
+/** The bot whose page is open. */
+export const botOf = (route: Route) => (route.name === 'bot' ? route.params.bot : undefined)
+/** The session whose tools stand beside the page: the open session, or the one that the open bot's page looks into. */
+export const paneSessionOf = (route: Route) => sessionOf(route) ?? botPlaceOf(botOf(route), useBotPlace.getState())
+export const paneSessionNow = () => paneSessionOf(useNavigation.getState().route)
+export function usePaneSession(): string | undefined {
+  const session = useNavigation((s) => sessionOf(s.route))
+  const bot = useNavigation((s) => botOf(s.route))
+  const place = useBotPlace((s) => botPlaceOf(bot, s))
+  return session ?? place
+}
+
+/** The place on screen: the open session, the session of the open bot, or the project that New session starts in. */
 /** New session, or the page of one that starts there: no session's own folder yet. */
 const begins = ({ name, params }: Route) => name === 'home' || name === 'new-schedule' || isStart((params as { session?: string }).session)
 export function placeNow(): string | undefined {
   const { route } = useNavigation.getState()
   const project = begins(route) ? useHomeProject.getState().project : undefined
-  return sessionOf(route) ?? (project && placeOfProject(project.id))
+  return paneSessionOf(route) ?? (project && placeOfProject(project.id))
 }
 export function usePlace(): string | undefined {
-  const session = useNavigation((s) => sessionOf(s.route))
+  const session = usePaneSession()
   const home = useNavigation((s) => begins(s.route))
   const project = useHomeProject((s) => s.project?.id)
   return session ?? (home && project ? placeOfProject(project) : undefined)
 }
+/** The place has the IDE on screen: a bot's page never has it, even for a session that has it on its own page. */
+export const ideOn = (place: string | undefined) => botOf(useNavigation.getState().route) === undefined && isIde(place)
+export function useIdeOn(place: string | undefined): boolean {
+  const onBot = useNavigation((s) => botOf(s.route) !== undefined)
+  return useIsIde(place) && !onBot
+}
 /** The IDE is on screen now. */
-export const ideShown = () => isIde(placeNow())
+export const ideShown = () => ideOn(placeNow())
 
 /** The pane as it was when the IDE opened. */
 const before = scopedStore<Record<string, { tool: string; max: boolean } | undefined>>(() => ({}))

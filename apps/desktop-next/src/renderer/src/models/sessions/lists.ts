@@ -11,7 +11,7 @@ import { call, platform } from '@/services/platform'
 import { goesWithout } from '../account'
 import { cloudIsOff, useCloudOff } from '../connection'
 import { useShallow } from 'zustand/react/shallow'
-import { onScopeReset, scopedStore } from '../scope'
+import { onScopeReset, samePerson, scopedStore } from '../scope'
 import { isProjectPlace } from '../workbench/place'
 import { useWorkspace } from './noProject'
 import { isOnItsWay, nameHere, rowOf, useStarts } from './starts'
@@ -28,6 +28,8 @@ interface Lists {
   sessions: ReadonlyMap<string, Known>
   /** Side chats: sessions that no list holds, with the session they are beside. */
   beside: ReadonlyMap<string, Known & { parent: string }>
+  /** Sessions that no list holds and that a page looks into, such as a bot's one conversation: its tools reach them. */
+  apart: ReadonlyMap<string, Known>
   projects: readonly (Project & { server: CoreServerName })[]
   joined: ReturnType<typeof joinProjects>
   orgs: readonly Org[]
@@ -41,7 +43,7 @@ interface Lists {
   failed: Partial<Record<CoreServerName, boolean>>
 }
 
-export const useLists = scopedStore<Lists>(() => ({ sessions: new Map(), beside: new Map(), projects: [], joined: joinProjects([], []), orgs: [], loaded: { local: false, cloud: false, nexus: false }, unsure: false, projectsIn: { local: false, cloud: false, nexus: false }, failed: {} }))
+export const useLists = scopedStore<Lists>(() => ({ sessions: new Map(), beside: new Map(), apart: new Map(), projects: [], joined: joinProjects([], []), orgs: [], loaded: { local: false, cloud: false, nexus: false }, unsure: false, projectsIn: { local: false, cloud: false, nexus: false }, failed: {} }))
 
 interface Source {
   sessions: SessionList
@@ -325,6 +327,16 @@ export function takeBeside(server: CoreServerName, parent: string, row: SessionR
   useLists.setState(({ beside }) => ({ beside: new Map(beside).set(row.id, { row: withTitle(row, 'Side chat'), server, parent }) }))
 }
 
+/** Keeps a session known that no list holds, such as a bot's one conversation, so that the side pane and the terminals
+ *  reach it. It stays out of the lists. A session the server does not give this person stays unknown. */
+export async function knowApart(server: CoreServerName, session: string) {
+  if (find(useLists.getState(), session)) return
+  const same = samePerson()
+  const row = await core(server).call('getSession', { session }).then(({ row }) => row, () => undefined)
+  if (!row || !same() || find(useLists.getState(), session)) return
+  useLists.setState(({ apart }) => ({ apart: new Map(apart).set(row.id, { row, server }) }))
+}
+
 export function forgetSession(session: string) {
   useLists.setState(({ beside }) => ({ beside: new Map([...beside].filter(([id]) => id !== session)) }))
 }
@@ -332,7 +344,7 @@ export function forgetSession(session: string) {
 /** Whether a server's sessions can be shown in their projects. Sessions that came first would all stand under "No project". */
 export const isListed = ({ loaded, projectsIn }: Pick<Lists, 'loaded' | 'projectsIn'>, server: CoreServerName) => loaded[server] && (server === 'nexus' || projectsIn[server])
 
-const find = (lists: ReturnType<typeof useLists.getState>, session: string): Known | undefined => lists.sessions.get(session) ?? lists.beside.get(session)
+const find = (lists: ReturnType<typeof useLists.getState>, session: string): Known | undefined => lists.sessions.get(session) ?? lists.beside.get(session) ?? lists.apart.get(session)
 export const knownSession = (session: string) => find(useLists.getState(), session)
 /** A session with a folder and an agent that the server steers in full. Not a chat, and not one on an agent of the person's
  *  own: that one is read, written to, stopped, renamed and deleted, and any other call on it is refused. */

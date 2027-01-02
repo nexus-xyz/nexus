@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useRef } from 'react'
 import { Settings, SquarePen } from 'lucide-react'
-import { isIde, leaveIde, placeNow } from '@/models/ide'
+import { ideShown, leaveIde, placeNow } from '@/models/ide'
 import { keyCaps } from '@/models/keys'
 import { commands, type RailTab } from '@/models/registry'
 import { useRoute, warmRoute } from '@/models/navigation'
@@ -73,7 +73,7 @@ const never = () => false
 /** A press on the tab that is marked already asks for its list: a folded one comes back, and the IDE makes room for it. */
 function showList() {
   const place = placeNow()
-  if (place && isIde(place)) leaveIde(place)
+  if (place && ideShown()) leaveIde(place)
   if (!sidebarShown()) toggleSidebar()
 }
 
