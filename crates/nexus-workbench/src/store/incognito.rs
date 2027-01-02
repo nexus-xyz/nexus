@@ -63,8 +63,9 @@ impl Store {
         self.db
             .prepare_cached("select exists (select 1 from incognito_sessions where thread_id = ?1)")
             .and_then(|mut query| query.query_row([id], |row| row.get(0)))
-            // No table: no session here can be incognito ([`Store::mark_incognito`]).
-            .unwrap_or(false)
+            // No table: no session here can be incognito ([`Store::mark_incognito`]). Another failure keeps the
+            // message out of search: that costs a search hit, never an incognito message.
+            .unwrap_or_else(|_| exists(&self.db).unwrap_or(true))
     }
 
     /// Deletes incognito session `id` with all its rows, and overwrites what they held in the file: `secure_delete`

@@ -265,20 +265,35 @@ pub fn session_dir(root: &Path, thread_id: &str) -> Option<PathBuf> {
     plain.then(|| root.join(thread_id))
 }
 
-/// Deletes everything attached to the session, and its uploads that no message took (nothing there is fine).
+/// Deletes everything attached to the session, and its uploads that no message took (nothing there is fine). Ok only
+/// when all of them are gone: an upload folder that can't be read is an error too.
 pub fn remove(root: &Path, thread_id: &str) -> Result<()> {
     let Some(dir) = session_dir(root, thread_id) else {
         return Ok(());
     };
-    let mut failed = gone(std::fs::remove_dir_all(&dir)).err();
-    // The session's uploads are `<session>.<upload>.*`: no id holds a dot.
+    let folder = gone(std::fs::remove_dir_all(&dir));
+    let staged = remove_uploads_of(root, thread_id);
+    folder
+        .and(staged)
+        .map_err(|e| format!("Could not delete attachments: {e}"))
+}
+
+/// Deletes session `thread_id`'s uploads, `<session>.<upload>.*`: no id holds a dot. The first error stays.
+fn remove_uploads_of(root: &Path, thread_id: &str) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(uploads(root)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
     let prefix = format!("{thread_id}.");
-    for entry in std::fs::read_dir(uploads(root)).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            failed = failed.or(gone(std::fs::remove_file(entry.path())).err());
-        }
+    let mut removed = Ok(());
+    for entry in entries {
+        let each = entry.and_then(|entry| match entry.file_name().to_string_lossy().starts_with(&prefix) {
+            true => gone(std::fs::remove_file(entry.path())),
+            false => Ok(()),
+        });
+        removed = removed.and(each);
     }
-    failed.map_or(Ok(()), |e| Err(format!("Could not delete attachments: {e}")))
+    removed
 }
 
 /// Keep files outside the repository, in the session's folder under `root`, with private permissions and unique names.
@@ -725,6 +740,31 @@ mod tests {
         };
         assert_eq!(write_chunk(&root, &crooked), Err("Invalid session id.".into()));
         assert!(leftovers(&root).is_empty(), "{:?}", leftovers(&root));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An upload folder that can't be listed, or an upload that can't be deleted, is a failure: the session's files
+    /// are not all gone. Folder modes stand for a file that Windows keeps open.
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_sessions_files_fails_while_one_of_its_uploads_stays() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_root();
+        std::fs::create_dir_all(uploads(&root)).expect("uploads");
+        let upload = uploads(&root).join("t_1.u1.done");
+        std::fs::write(&upload, "private").expect("an upload");
+        let mode =
+            |bits| std::fs::set_permissions(uploads(&root), std::fs::Permissions::from_mode(bits)).expect("mode");
+        // Not listed, then listed but not deleted.
+        for bits in [0o300, 0o500] {
+            mode(bits);
+            assert!(remove(&root, "t_1").is_err(), "{bits:o}");
+            mode(0o700);
+            assert!(upload.exists(), "{bits:o}");
+        }
+        assert_eq!(remove(&root, "t_1"), Ok(()));
+        assert!(!upload.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }

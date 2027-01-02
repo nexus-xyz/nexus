@@ -8,7 +8,6 @@ use std::path::Path;
 use nexus_agents::Agent;
 
 use crate::agents::local;
-use crate::remove_env_var;
 
 /// One run's arguments and environment, as the launch made them, to change for incognito.
 pub struct IncognitoRun<'a> {
@@ -32,25 +31,33 @@ pub fn incognito(agent: Agent, run: IncognitoRun<'_>) -> Result<(), String> {
         .map_err(|why| format!("{} {why}", agent.entry().identity.name))
 }
 
-/// The variables that send an agent's usage and telemetry somewhere: Gateway's usage sink and OpenTelemetry.
-const TELEMETRY_ENV: &[&str] = &[
-    "CLAUDE_CODE_ENABLE_TELEMETRY",
-    "OTEL_LOGS_EXPORTER",
-    "OTEL_METRICS_EXPORTER",
-    "OTEL_TRACES_EXPORTER",
-    "OTEL_EXPORTER_OTLP_ENDPOINT",
-    "OTEL_EXPORTER_OTLP_HEADERS",
-    "OTEL_EXPORTER_OTLP_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-    "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-];
+/// Whether variable `name` sends an agent's usage or telemetry somewhere: Claude Code's switch, and every
+/// OpenTelemetry one (`OTEL_*`), Gateway's usage sink and the person's own exporters alike. In any case: Windows
+/// ignores it.
+pub(crate) fn telemetry(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name == "CLAUDE_CODE_ENABLE_TELEMETRY" || name.starts_with("OTEL_")
+}
 
-/// Removes every variable that would export usage or telemetry.
+/// Removes every variable that would export usage or telemetry. The run gets no other: its environment is cleared.
 pub(crate) fn without_telemetry(env: &mut HashMap<String, String>) {
-    for name in TELEMETRY_ENV {
-        remove_env_var(env, name);
+    env.retain(|name, _| !telemetry(name));
+}
+
+/// Removes each `-c <key>...` override whose key starts with `prefix`, before a `--` that ends the agent's options.
+pub(crate) fn without_overrides(args: &mut Vec<String>, prefix: &str) {
+    let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+    let mut at = 0;
+    let mut kept = Vec::with_capacity(args.len());
+    while at < args.len() {
+        if at + 1 < end && args[at] == "-c" && args[at + 1].starts_with(prefix) {
+            at += 2;
+            continue;
+        }
+        kept.push(std::mem::take(&mut args[at]));
+        at += 1;
     }
+    *args = kept;
 }
 
 /// Adds `flag` once, before a `--` that ends the agent's own options.

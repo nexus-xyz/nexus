@@ -3094,7 +3094,10 @@ async fn an_incognito_session_leaves_no_upload_behind() {
     args["account"] = preview.account.expect("an account").into();
     args["idempotencyKey"] = "k-1".into();
     let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
-    let started = s.api.create_session(args).await.expect("started");
+    let started = s.api.create_session(args.clone()).await.expect("started");
+    // A retry with the same key answers the same session, though the upload moved into it.
+    let again = s.api.create_session(args).await.expect("the same start");
+    assert_eq!((&again.session, &again.turn), (&started.session, &started.turn));
 
     let root = s.root.join("home/.nexus/attachments");
     let holding = || {

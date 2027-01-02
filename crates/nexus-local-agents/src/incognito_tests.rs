@@ -54,7 +54,11 @@ fn run(agent: Agent, credential: Credential, args: &[&str]) -> Result<(Vec<Strin
         model_catalog: None,
         web_search: false,
         args: args.iter().map(|arg| arg.to_string()).collect(),
-        env: HashMap::new(),
+        // The person's own exporter, which an incognito run must not keep either.
+        env: HashMap::from([(
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT".into(),
+            "https://otel.invalid".into(),
+        )]),
     };
     let (mut args, mut env) = local(agent).launch_with_credential(options, credential);
     let scratch = PathBuf::from("/tmp/nexus-incognito/t_1");
@@ -68,9 +72,8 @@ fn run(agent: Agent, credential: Credential, args: &[&str]) -> Result<(Vec<Strin
 }
 
 fn exports_nothing(env: &HashMap<String, String>) {
-    for name in TELEMETRY_ENV {
-        assert!(!env.contains_key(*name), "{name} is still set");
-    }
+    let left: Vec<_> = env.keys().filter(|name| telemetry(name)).collect();
+    assert!(left.is_empty(), "{left:?} are still set");
 }
 
 #[test]
@@ -95,35 +98,48 @@ fn claude_keeps_no_session_and_exports_no_usage_on_every_credential() {
 }
 
 #[test]
-fn codex_writes_no_history_on_every_credential() {
+fn codex_writes_no_history_and_exports_no_usage_on_every_credential() {
     let key = Credential::VendorKey {
         vendor: KeyVendor::Openai,
         secret: Secret::new("sk-test".into()),
     };
+    // On the plan (`own_login`), the launch adds an OTLP exporter for the session's usage.
     for credential in [own_login(), key, gateway()] {
         let (args, env) = run(Agent::Codex, credential, &["app-server"]).expect("Codex takes incognito");
-        let at = args
-            .iter()
-            .position(|arg| arg == "history.persistence=\"none\"")
-            .expect("history off");
-        assert_eq!(args[at - 1], "-c");
-        assert!(at < args.iter().position(|arg| arg == "app-server").expect("its command"));
+        let command = args.iter().position(|arg| arg == "app-server").expect("its command");
+        let overrides: Vec<&str> = args[..command]
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert!(overrides.contains(&"history.persistence=\"none\""), "{args:?}");
+        let otel: Vec<&&str> = overrides.iter().filter(|value| value.starts_with("otel.")).collect();
+        assert_eq!(otel, [&"otel.exporter=\"none\""], "{args:?}");
         exports_nothing(&env);
     }
 }
 
 #[test]
+fn an_override_goes_only_before_the_options_end() {
+    let mut args = ["-c", "otel.exporter={}", "-c", "model=\"m\"", "--", "-c", "otel.x"]
+        .map(String::from)
+        .to_vec();
+    without_overrides(&mut args, "otel.");
+    assert_eq!(args, ["-c", "model=\"m\"", "--", "-c", "otel.x"]);
+}
+
+#[test]
 fn opencode_keeps_its_sessions_in_the_scratch_folder_with_a_model_nexus_gives() {
+    let scratch = Path::new("/tmp/nexus-incognito/t_1");
     for credential in [local_model(), gateway()] {
         let (_, env) = run(Agent::Opencode, credential, &["acp"]).expect("OpenCode takes incognito");
-        assert_eq!(
-            env.get("XDG_DATA_HOME").map(String::as_str),
-            Some("/tmp/nexus-incognito/t_1/data")
-        );
-        assert_eq!(
-            env.get("XDG_STATE_HOME").map(String::as_str),
-            Some("/tmp/nexus-incognito/t_1/state")
-        );
+        for (name, folder) in [("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")] {
+            assert_eq!(
+                env.get(name).map(Path::new),
+                Some(scratch.join(folder).as_path()),
+                "{name}"
+            );
+        }
         let config: serde_json::Value =
             serde_json::from_str(env.get("OPENCODE_CONFIG_CONTENT").expect("a config")).expect("json");
         assert_eq!(config["share"], "disabled");

@@ -152,8 +152,13 @@ impl Api {
             crate::incognito::admits(agent, own_login)?;
             incognito = Some(crate::incognito::Begun::new(self.workbench(), &session)?);
         }
-        self.take_uploads(&session, &intent.attachments)?;
-        let (images, files) = self.attached(&session, &intent.attachments)?;
+        // A retry finds the session its key made, which took the uploads already: an incognito one moved them.
+        let (images, files) = if bound {
+            (Vec::new(), Vec::new())
+        } else {
+            self.take_uploads(&session, &intent.attachments)?;
+            self.attached(&session, &intent.attachments)?
+        };
         let made = self
             .thread_create_on_account(
                 CreateArgs {
