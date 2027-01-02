@@ -70,6 +70,8 @@ export class BotRuns {
   #at: Gateway | undefined
   #looked = 0
   #broke = false
+  /** The last read of the sign-ins failed: the log said so once. */
+  #signInsBroke = false
   #limits: { at: number; claude?: AgentStatus } = { at: 0 }
 
   constructor(
@@ -114,7 +116,8 @@ export class BotRuns {
     const { gateway, org, kept, here } = where
     for (const [session, at] of Object.entries(kept.claims)) if (Date.now() - at < YOUNG_MS && (!this.#seen.has(session) || this.plans.failed(session))) await this.#give(session)
     // A bot's conversation and its plan workers wait for this computer's login (./signIns.ts), whether or not a run waits.
-    if (where.approvals.length && here()) await this.signIns?.look(gateway)
+    // A read of them that fails does not keep the runs that wait below from their claim.
+    if (where.approvals.length && here()) await this.#signInsLook(gateway)
     if (this.#rests.gateway === gateway && Date.now() < this.#rests.until) return
     const chosen = kept.bots.includes(org)
     if (this.#at !== gateway) [this.#at, this.#looked, this.#mine] = [gateway, 0, []]
@@ -126,6 +129,16 @@ export class BotRuns {
     }
     if (!this.#mine.length || !here() || !readKept().bots.includes(org)) return
     for (let started = 0; started < MOST && here(); started++) if (!(await this.#claim(where))) return
+  }
+  async #signInsLook(gateway: Gateway) {
+    try {
+      await this.signIns?.look(gateway)
+      this.#signInsBroke = false
+    } catch (error) {
+      // Out of reach, or refused: the next look reads them again.
+      if (!this.#signInsBroke) log('warn', `the bots' sign-ins could not be read${error instanceof GatewayError ? `: ${error.code ?? error.status}` : ''}`)
+      this.#signInsBroke = true
+    }
   }
   /** The sessions whose machine this app is giving the login since it opened. */
   readonly #seen = new Set<string>()
