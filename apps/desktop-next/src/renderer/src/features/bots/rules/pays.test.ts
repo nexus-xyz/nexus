@@ -17,6 +17,7 @@ it('lets a personal Codex bot use the cloud account without an open desktop app'
   expect(newPays(codex, 'Acme', cloud, access, false, true)).toEqual({ pays: 'plan', budget: 'Acme budget' })
   expect(needsComputer({ agent: 'codex', pays: 'plan' })).toBe(false)
   expect(needsComputer(bot)).toBe(true)
+  expect(needsComputer({ ...bot, runsOn: 'local' })).toBe(false)
 })
 
 it('honors the cloud billing preference and explicit choices', () => {

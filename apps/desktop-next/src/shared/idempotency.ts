@@ -6,7 +6,7 @@ import { newIdempotencyKey } from './nexus-kit/idempotency-key'
 // a 401) sends the same headers, so the same key. A second press is a new call and gets a new key.
 
 /** The POSTs that Gateway takes without a key (its `KEY_OPTIONAL`): a key would only store an answer for each. */
-const OPTIONAL = /^\/v1\/(auth\/(device|token|logout)|agents\/check|policies\/test|presence|threads\/[^/]+\/presence|cloud\/machines\/[^/]+\/activity|pages\/[^/]+\/doc)$/
+const OPTIONAL = /^\/v1\/(auth\/(device|token|logout)|agents\/check|policies\/test|presence|threads\/[^/]+\/presence|cloud\/machines\/[^/]+\/activity|pages\/[^/]+\/doc|bots\/local\/turns\/[^/]+\/renew)$/
 
 /** The key of a call, or undefined when it needs none. A body with a key of its own names the act: that is the key. */
 export function actKey(method: string, path: string, body: unknown): string | undefined {

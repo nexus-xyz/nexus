@@ -630,6 +630,40 @@ export default {
   'member-phone': { world: 'bots-member', path: page('bot_release', 'overview'), size: [390, 844], run: member },
   narrow: { world, path: page('bot_triage', 'history'), size: [860, 700], run: (on) => on.getByRole('button', { name: /flaky test/ }).waitFor() },
   'new-bot': { world, path: '/', run: newBot },
+  // Beside the model: the cloud until the person picks this computer.
+  'new-bot-local': {
+    world: 'bots-local',
+    path: '/',
+    run: async (on) => {
+      await newBot(on)
+      const place = on.getByRole('radiogroup', { name: 'Runs on' })
+      assert.equal(await place.getByRole('radio', { name: 'Cloud' }).getAttribute('aria-checked'), 'true')
+      await place.getByRole('radio', { name: 'This computer' }).click()
+      await on.getByLabel('Name', { exact: true }).fill('Local scout')
+      await place.getByRole('radio', { name: 'This computer', checked: true }).waitFor()
+    },
+  },
+  'new-bot-local-made': {
+    world: 'bots-local',
+    path: '/',
+    run: async (on) => {
+      await newBot(on)
+      await on.getByRole('radiogroup', { name: 'Runs on' }).getByRole('radio', { name: 'This computer' }).click()
+      await on.getByLabel('Name', { exact: true }).fill('Local scout')
+      const made = on.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/v1/bots'))
+      await on.getByRole('button', { name: 'Create bot' }).click()
+      assert.equal((await made).postDataJSON().runsOn, 'local')
+      await on.getByText("Hey, I'm Local scout. What do you want me to do?").waitFor()
+    },
+  },
+  'local-overview': {
+    world: 'bots-local',
+    path: page('bot_triage', 'overview'),
+    run: async (on) => {
+      await on.getByText('Runs on its owner’s computer while Nexus is open there.', { exact: false }).waitFor()
+      assert.equal(await on.getByRole('radio', { name: 'This computer' }).getAttribute('aria-checked'), 'true')
+    },
+  },
   'new-bot-wrong': {
     world,
     path: '/',

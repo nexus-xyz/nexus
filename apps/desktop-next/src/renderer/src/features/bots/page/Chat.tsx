@@ -35,9 +35,9 @@ import { EventRow, Faint, Fold, WorkerCard } from './Turns'
 
 /** The bot's one chat: each message or trigger, and what the run it started did. */
 export function Chat({ bot }: { bot: Bot }) {
-  const { chat, runs, talk, error, again } = useChat(bot.id)
+  const { chat, runs, talk, local, error, again } = useChat(bot)
   const [asked, setAsked] = useState<ReadonlySet<string>>(new Set())
-  const steps = useSteps(runs ?? [], (run, at) => at < NEWEST || live(run) || asked.has(run.id), talk)
+  const steps = useSteps(runs ?? [], (run, at) => at < NEWEST || live(run) || asked.has(run.id), talk, local)
   const proposals = useProposals(bot.id, !!runs?.some(live))
   const newBots = useNewBots(!!runs?.some(live))?.filter(({ from }) => from === bot.id) ?? NO_NEW_BOTS
   // A wait says how long it is, and a slow start says so.

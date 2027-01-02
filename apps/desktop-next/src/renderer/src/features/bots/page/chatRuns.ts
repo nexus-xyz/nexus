@@ -1,10 +1,13 @@
+import { useMemo } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import type { Bot, BotChat, Conversation, Run, RunEvent, RunSteps } from '@shared/rest/bots'
 import { failed, notify } from '@/models/notices'
 import { samePerson, scopedStore } from '@/models/scope'
-import { call } from '@/services/platform'
+import { core } from '@/services/core'
+import { call, platform } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { answeredWith, runsChanged, startBots } from '../api'
+import { stepsOf, withLocalTurns } from '../rules/local'
 import { needsComputer } from '../rules/pays'
 import { live, sessionOf } from '../rules/runs'
 import { endedIn } from '../rules/steps'
@@ -29,7 +32,7 @@ const changeRuns = (bot: string, change: (runs: Run[]) => Run[]) => queryClient.
 /** What was read of it last. */
 export const chatNow = (bot: string) => ({ id: queryClient.getQueryData<string>(['bot-chat-id', bot]), ...queryClient.getQueryData<BotChat>(chatKey(bot)) })
 
-export function useChat(bot: string) {
+export function useChat({ id: bot, runsOn }: Pick<Bot, 'id' | 'runsOn'>) {
   const chat = useQuery({ queryKey: ['bot-chat-id', bot], queryFn: () => call('bots.openChat', { bot }), staleTime: Infinity })
   const runs = useQuery({
     queryKey: chatKey(bot),
@@ -46,8 +49,16 @@ export function useChat(bot: string) {
     },
     refetchInterval: ({ state }) => (state.status === 'error' ? RETRY : state.data?.runs.some(live) ? FOLLOW : REST),
   })
+  // A local bot's turns ran in its session on this computer: this computer says where.
+  const here = useQuery({
+    queryKey: ['bot-local-turns', bot],
+    enabled: runsOn === 'local' && platform().has.localEngine,
+    queryFn: () => call('local.botTurns', { bot }),
+    refetchInterval: runs.data?.runs.some(live) ? FOLLOW : REST,
+  }).data
+  const all = useMemo(() => runs.data && withLocalTurns(runs.data.runs, here), [runs.data, here])
   const again = () => void (chat.data ? runs.refetch() : chat.refetch())
-  return { chat: chat.data, runs: runs.data?.runs, talk: runs.data?.conversation, error: runs.data ? undefined : (chat.error ?? runs.error), again }
+  return { chat: chat.data, runs: all, talk: runs.data?.conversation, local: here?.session, error: runs.data ? undefined : (chat.error ?? runs.error), again }
 }
 
 export type Log = { kind: 'starting' | 'closed' | 'read'; why?: 'refused' | 'history_off'; events: readonly RunEvent[]; /** Reads since the run ended. */ late: number; /** It was read from the event after this one. */ from?: number; /** The end that the last read looked for. */ until?: number }
@@ -113,13 +124,19 @@ export function readsOf(wanted: readonly Run[], talk: Conversation | undefined) 
   return [...reads.values()]
 }
 
-/** The steps of the runs that `want` picks, by the run's id. */
-export function useSteps(runs: readonly Run[], want: (run: Run, at: number) => boolean, talk?: Conversation) {
+/** Reads a session of the engine on this computer, a page at a time. */
+const readHere = (session: string) => async (after: number) => {
+  const { events, head } = await core('local').call('listSessionEvents', { session, after, limit: 100 })
+  return stepsOf(events, head)
+}
+
+/** The steps of the runs that `want` picks, by the run's id. `local`: the bot's session on this computer. */
+export function useSteps(runs: readonly Run[], want: (run: Run, at: number) => boolean, talk?: Conversation, local?: string) {
   const reads = readsOf(runs.filter(want), talk)
   const found = useQueries({
     queries: reads.map((one) => ({
       queryKey: stepsKey(one.session),
-      queryFn: () => readSteps(one.session, !one.live, undefined, one.from, one.end),
+      queryFn: () => readSteps(one.session, !one.live, one.session === local ? readHere(one.session) : undefined, one.from, one.end),
       staleTime: one.live ? 0 : Infinity,
       retry: false,
       refetchInterval: ({ state: { data: log, status } }: { state: { data?: Log; status: string } }) =>
