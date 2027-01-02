@@ -14,11 +14,6 @@ const ask = async (page: Page) => {
 const dialog = (page: Page) => page.getByRole('dialog')
 const press = (page: Page) => dialog(page).getByRole('button', { name: 'Merge', exact: true }).click()
 const mine = (id: string, world = 'merge') => ({ world, path: `/session/${id}` })
-const agents = async (page: Page) => {
-  await page.getByRole('button', { name: 'Show the side pane' }).click()
-  await page.getByRole('tab', { name: 'Agents' }).click()
-}
-const section = (page: Page) => page.getByRole('region', { name: 'Pull request', exact: true })
 const pull = (id: string, number: number) => ({ world: 'cloud-pull', path: `/session/${id}/pull/${number}`, size: [1280, 1000] as [number, number] })
 
 export default {
@@ -93,26 +88,6 @@ export default {
       if (await page.getByRole('button', { name: 'Merge into main…' }).count()) throw new Error('The merge is offered again')
     },
   },
-  cloud: {
-    world: 'cloud-pull',
-    path: '/session/cs_failed',
-    run: async (page) => {
-      await agents(page)
-      await section(page).getByText('Failed: test').waitFor()
-      await section(page).getByRole('button', { name: 'Send to agent' }).waitFor()
-      if (await section(page).getByRole('switch').count()) throw new Error('A cloud session offers a watch that it does not have')
-    },
-  },
-  /** Its machine does not know the calls: only the way to GitHub stays. */
-  'cloud-older': {
-    world: 'cloud-pull',
-    path: '/session/cs_older',
-    run: async (page) => {
-      await agents(page)
-      await section(page).getByRole('button', { name: 'Open on GitHub' }).waitFor()
-      await section(page).getByRole('button', { name: /Checks, comments/ }).waitFor({ state: 'detached' })
-    },
-  },
   'cloud-chip': {
     world: 'cloud-pull',
     path: '/session/cs_ready',
@@ -141,6 +116,20 @@ export default {
       await threads.getByText('It is now.').waitFor()
       await threads.getByRole('button', { name: 'Resolve', exact: true }).click()
       await page.getByRole('region', { name: 'Review comments: 0 open of 1' }).waitFor()
+      if (await page.getByRole('switch').count()) throw new Error('A cloud session offers a watch that it does not have')
+    },
+  },
+  /** On this computer the page has the watch, and telling the agent by itself. */
+  watch: {
+    world: 'workbench',
+    path: '/session/cs_bench/pull/12',
+    size: [1400, 900],
+    run: async (page) => {
+      const section = page.getByRole('region', { name: 'Watch', exact: true })
+      await section.getByRole('switch', { name: 'Watch this pull request' }).click()
+      await section.getByRole('switch', { name: 'Watch this pull request' }).click()
+      await section.getByRole('switch', { name: 'Send automatically' }).click()
+      if (!(await section.getByRole('switch', { name: 'Send automatically' }).isChecked())) throw new Error('"Send automatically" did not stay on')
     },
   },
   /** Not the session's: never its latest one under another number. */

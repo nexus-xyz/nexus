@@ -94,15 +94,9 @@ try {
   assert.equal((await reads()).filter((one) => one.app).length, before, 'the app asked GitHub too')
   console.log('ok    a failed check comes by itself, and nothing goes to the agent')
 
-  if (!(await page.getByRole('complementary', { name: 'Session tools' }).count())) await page.getByRole('button', { name: 'Show the side pane' }).click()
-  const pane = page.getByRole('complementary', { name: 'Session tools' })
-  const tab = pane.getByRole('tab', { name: /^Agents/ })
-  if (await tab.count()) await tab.click()
-  else {
-    await page.getByRole('button', { name: 'Add a tool or a terminal' }).click()
-    await page.getByRole('menuitem', { name: /^Agents/ }).click()
-  }
-  await pane.getByRole('switch', { name: 'Send automatically' }).click()
+  await page.evaluate((to) => void (location.hash = to), `${session}/pull/1`)
+  await page.getByRole('switch', { name: 'Send automatically' }).click()
+  await page.evaluate((to) => void (location.hash = to), session)
   await answer(failed('lint', 'types'))
   await turn('once more')
   await heard.first().waitFor()

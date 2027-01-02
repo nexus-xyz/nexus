@@ -6,13 +6,14 @@ import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { OLDER, useIsOlder } from '@/models/older'
 import { setMaximized } from '@/models/pane'
+import { setWatch, useWatches } from '@/models/pullWatch'
 import { useSessionRow } from '@/models/sessions'
 import { sayError } from '@/models/workbench/server'
 import { call } from '@/services/platform'
 import { age } from '@/lib/format'
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
-import { Badge, Button, Dialog, EmptyState, Icon, IconButton, MenuCheckItem, Skeleton, SplitButton, Textarea, ViewBar } from '@/ui'
+import { Badge, Button, Dialog, EmptyState, Icon, IconButton, MenuCheckItem, Skeleton, SplitButton, Switch, Textarea, ViewBar } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { comment, merge, stopAutoMerge } from './act'
 import type { MergeAction, Offer, Talk } from './details'
@@ -111,7 +112,7 @@ export function PullView({ session, number }: { session: string; number: string 
               ))}
             </div>
           ) : (
-            <Body session={session} number={number} pull={pull} talk={talkOf(pull, more.data)} failure={more.error ? trouble(more.error).detail.slice(0, 300) : undefined} comments={source === 'core'} reload={reload} />
+            <Body session={session} number={number} pull={pull} talk={talkOf(pull, more.data)} failure={more.error ? trouble(more.error).detail.slice(0, 300) : undefined} comments={source === 'core'} gh={source === 'gh'} reload={reload} />
           )}
         </div>
       </div>
@@ -129,9 +130,9 @@ const Card = ({ title, children, action }: { title: string; children: React.Reac
   </section>
 )
 
-type Body = { session: string; number: string; pull: Pull; talk?: Talk; failure?: string; /** The person can comment here. */ comments: boolean; reload(): Promise<unknown> }
+type Body = { session: string; number: string; pull: Pull; talk?: Talk; failure?: string; /** The person can comment here. */ comments: boolean; /** Read through `gh` on this computer: the app watches it. */ gh: boolean; reload(): Promise<unknown> }
 
-function Body({ session, number, pull, talk, failure, comments, reload }: Body) {
+function Body({ session, number, pull, talk, failure, comments, gh, reload }: Body) {
   const fix = toFix(pull)
   const passed = pull.checks.filter((c) => c.state === 'passed' || c.state === 'skipped').length
   const unresolved = talk?.threads.filter((t) => !t.resolved).length
@@ -183,6 +184,7 @@ function Body({ session, number, pull, talk, failure, comments, reload }: Body) 
           unread
         )}
       </Card>
+      <Watch session={session} pull={pull} gh={gh} />
       <Card title={pull.checks.length ? `Checks: ${passed} of ${pull.checks.length} passed` : 'Checks'}>
         {pull.checks.length === 0 ? (
           <p className="text-sm text-muted-foreground">No checks reported.</p>
@@ -202,6 +204,32 @@ function Body({ session, number, pull, talk, failure, comments, reload }: Body) 
         {comments && <NewComment session={session} url={pull.url} reload={reload} />}
       </Notes>
     </>
+  )
+}
+
+/** Whether the app watches the pull request, and whether what goes wrong goes to the agent by itself. A cloud session has no watch. */
+function Watch({ session, pull, gh }: { session: string; pull: Pull; gh: boolean }) {
+  const row = useSessionRow(session)
+  const watch = useWatches((s) => s[session])
+  const watched = (pull.state === 'open' || pull.state === 'draft') && row?.where.kind === 'local'
+  if (!gh && !watched) return null
+  return (
+    <Card title="Watch">
+      <div className="flex flex-col gap-2 text-sm">
+        {watched && (
+          <label className="flex items-center gap-2" title="Nexus notifies you and the agent when this pull request changes.">
+            <Switch label="Watch this pull request" checked={!watch?.off} onCheckedChange={(on) => setWatch(session, { off: !on, seen: undefined })} />
+            Watch this pull request
+          </label>
+        )}
+        {gh && (
+          <label className="flex items-center gap-2">
+            <Switch label="Send automatically" checked={!!watch?.send} onCheckedChange={(send) => setWatch(session, { send })} />
+            Send what needs fixing to the agent automatically
+          </label>
+        )}
+      </div>
+    </Card>
   )
 }
 
