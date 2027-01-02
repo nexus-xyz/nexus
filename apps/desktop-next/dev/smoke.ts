@@ -105,7 +105,7 @@ const steps: Record<string, (page: Page) => Promise<unknown>> = {
   },
   'opens a project, and the tab of the window says its name': async (page) => {
     await page.evaluate(() => (location.hash = '/project/pr_docs'))
-    await page.getByRole('tab', { name: 'Members' }).waitFor()
+    await page.getByRole('navigation', { name: 'Project settings' }).getByRole('button', { name: 'Members', exact: true }).waitFor()
     assert.equal(await page.title(), 'docs · Nexus')
   },
 }
