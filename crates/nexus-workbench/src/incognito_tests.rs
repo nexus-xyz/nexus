@@ -223,6 +223,76 @@ async fn the_next_start_deletes_an_incognito_session_that_a_crash_left() {
     assert!(again.store().incognito_sessions().expect("read").is_empty());
 }
 
+/// The files in `folder` and below that hold `text`.
+fn holding(folder: &Path, text: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).expect("a folder").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(holding(&path, text));
+        } else if on_disk(&path, text) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The copy that a layout step takes at the next start comes before that start deletes what a crash left.
+#[tokio::test]
+async fn a_copy_before_a_layout_step_keeps_no_incognito_session_that_a_crash_left() {
+    use crate::store::layout::{STEPS, Step};
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let id = incognito_session(&workbench, &project).await;
+    let plain = NewThread {
+        text: "a normal session".into(),
+        ..new_thread(&project)
+    };
+    let plain = workbench.create_thread(plain).await.expect("plain").id;
+    workbench.shutdown().await;
+    drop(workbench);
+
+    let mut steps: Vec<Step> = STEPS
+        .iter()
+        .map(|step| Step {
+            min_writer: step.min_writer,
+            only_adds: step.only_adds,
+            run: step.run,
+        })
+        .collect();
+    steps.push(Step {
+        min_writer: 1,
+        only_adds: false,
+        run: |db| db.execute_batch("create table later (n)"),
+    });
+    let stepped = crate::Store::open_to(&bench.file(), &steps).expect("the step");
+    assert!(stepped.thread(&plain).expect("read").is_some());
+    drop(stepped);
+    let copies: Vec<_> = std::fs::read_dir(bench.folder.path())
+        .expect("folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().contains(".before-layout-"))
+        .collect();
+    assert_eq!(copies.len(), 1, "the step took a copy");
+    assert!(!on_disk(&copies[0], SECRET));
+    let copied = rusqlite::Connection::open(&copies[0]).expect("the copy");
+    let count = |sql: &str| copied.query_row(sql, [], |row| row.get::<_, i64>(0)).expect(sql);
+    assert_eq!(
+        count("select count(*) from threads"),
+        1,
+        "a normal session stays in the copy"
+    );
+    assert_eq!(count("select count(*) from incognito_sessions"), 0);
+    drop(copied);
+
+    let store = crate::Store::open(&bench.file()).expect("store");
+    let again = Workbench::new(store, bench.host.clone(), crate::Config::default()).expect("the next start");
+    assert!(again.record(&id).is_err(), "the next start deleted it from the file");
+    drop(again);
+    assert_eq!(holding(bench.folder.path(), SECRET), Vec::<std::path::PathBuf>::new());
+}
+
 /// A scratch folder that can't go keeps the session's mark, and the next start deletes it. A folder nobody may write
 /// in stands for a file that Windows keeps open.
 #[cfg(unix)]

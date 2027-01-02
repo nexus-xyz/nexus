@@ -205,7 +205,7 @@ fn copy(db: &Connection, file: &Path, makes: i64, free: impl Fn(&Path) -> Option
     // One that an app which stopped halfway left. The caller holds the lock, so nobody writes it now.
     let partial = beside(file, ".copy-partial");
     let clear = || {
-        for left in [partial.clone(), beside(&partial, "-journal")] {
+        for left in [partial.clone(), beside(&partial, "-journal"), beside(&partial, "-wal")] {
             let _ = std::fs::remove_file(left);
         }
     };
@@ -229,6 +229,8 @@ fn copy(db: &Connection, file: &Path, makes: i64, free: impl Fn(&Path) -> Option
         Backup::new(db, &mut to)
             .and_then(|backup| backup.run_to_completion(i32::MAX, std::time::Duration::from_millis(50), None))
             .map_err(sql)?;
+        // An incognito session keeps nothing: not in a copy either. Without its deletion there is no copy, and no step.
+        super::incognito::clean_copy(&to).map_err(sql)?;
         to.close().map_err(|(_, error)| sql(error))?;
         let name = beside(file, &format!(".before-layout-{makes}-{}", crate::now_ms()));
         std::fs::rename(&partial, &name).map_err(sql)?;

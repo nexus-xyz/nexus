@@ -106,6 +106,12 @@ pub(crate) fn sharing(id: &str, chosen: nexus_agent_memory::Sharing) -> nexus_ag
     }
 }
 
+/// The project whose synced memory session `id` reads: none for a review, which keeps to its repository, or an
+/// incognito session.
+pub(crate) fn memory_of<'a>(id: &str, review: bool, project: &'a str) -> &'a str {
+    if review || is(id) { "" } else { project }
+}
+
 /// The text that names session `id` and its branch: none of an incognito session's messages.
 pub(crate) fn named_from<'a>(id: &str, text: &'a str) -> &'a str {
     if is(id) { "" } else { text }

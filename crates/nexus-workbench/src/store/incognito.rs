@@ -26,6 +26,46 @@ fn exists(db: &Connection) -> Result<bool> {
     .map_err(sql)
 }
 
+/// Deletes from `copy`, a whole copy of the store ([`super::layout`]), every incognito session it holds, open or left
+/// by a crash, with its mark. It reads no layout of its own: each table with a `thread_id` or `parent_thread_id`
+/// column loses the sessions' rows. `secure_delete` zeroes what they held. The copy keeps its page numbers and rowids.
+pub(super) fn clean_copy(copy: &Connection) -> rusqlite::Result<()> {
+    let marked: bool = copy.query_row(
+        "select exists (select 1 from sqlite_master where type = 'table' and name = 'incognito_sessions')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !marked {
+        return Ok(());
+    }
+    copy.pragma_update(None, "secure_delete", true)?;
+    let keyed = copy
+        .prepare(
+            "select m.name, c.name from sqlite_master m join pragma_table_info(m.name) c
+             where m.type = 'table' and m.name <> 'incognito_sessions' and c.name in ('thread_id', 'parent_thread_id')",
+        )?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sessions = "(select thread_id from incognito_sessions)";
+    let tx = copy.unchecked_transaction()?;
+    // A command's output is under its command, which goes below.
+    if keyed.iter().any(|(table, _)| table == "terminal_commands") {
+        tx.execute(
+            &format!(
+                "delete from terminal_command_events where command_id in
+                 (select id from terminal_commands where thread_id in {sessions})"
+            ),
+            [],
+        )?;
+    }
+    for (table, column) in &keyed {
+        tx.execute(&format!("delete from \"{table}\" where \"{column}\" in {sessions}"), [])?;
+    }
+    tx.execute(&format!("delete from threads where id in {sessions}"), [])?;
+    tx.execute("delete from incognito_sessions", [])?;
+    tx.commit()
+}
+
 impl Store {
     /// Marks session `id` incognito. Without the table it can't be found after a crash, so it does not start.
     pub(crate) fn mark_incognito(&self, id: &str) -> Result<()> {
