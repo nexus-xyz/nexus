@@ -7,10 +7,16 @@ export const secretNameOk = (name: string) => /^[A-Z_][A-Z0-9_]*$/.test(name)
 /** A name as it is typed: spaces and dashes become `_`. */
 export const secretNameOf = (typed: string) => typed.toUpperCase().replace(/[\s-]/g, '_')
 
+/** Whether a setup script names the secret as a variable: `$NAME` or `${NAME}`. */
+export const namedIn = (script: string, name: string) => new RegExp(`\\$\\{?${name}(?![A-Z0-9_])`).test(script)
+
 export const who = (found: Candidate | undefined, member: { id: string; slug?: string }) => found?.name ?? (member.slug || member.id)
 
 /** Who can still be added: neither a member, nor an admin of the organization, who is an admin of every project. */
 export const canJoin = (candidates: readonly Candidate[], members: readonly ProjectMember[]) => candidates.filter((one) => !one.orgAdmin && !members.some(({ kind, id }) => kind === one.kind && id === one.id))
+
+/** The dot of a setup's state, as `Status` draws it. */
+export const setupTone = { success: 'good', info: 'waiting', danger: 'bad', neutral: 'quiet' } as const
 
 export type SetupWords = { tone: 'neutral' | 'info' | 'success' | 'danger'; label: string; detail: string }
 export function setupWords({ status, version, commit, failedStep, needsGithub }: ProjectSetup, when: string): SetupWords {
@@ -141,4 +147,11 @@ export function setupPrompt({ name, repos }: Pick<GatewayProject, 'name' | 'repo
   if (status === 'failed' && script) return `The cloud setup check of the project ${name} failed at ${failedStep ? `\`${failedStep}\`` : 'a step'}. Find why and fix it. The script runs in bash, in the project's folder, where each repository is a folder by its name.\n\nThe setup script:\n\n${fence}`
   if (script) return `Draft a change to the cloud setup script of the project ${name}, for a project admin to save. Its setup script now:\n\n${fence}\n\nSay what you would change and why, then give the whole new script.`
   return `Read the repositories of the project ${name}${repos.length ? ` (${repos.map((repo) => repo.name).join(', ')})` : ''} and draft its cloud setup script. It runs in bash, in the project's folder, where each repository is a folder by its name, before the agent starts. Give the whole script, for a project admin to save.`
+}
+
+/** What a session is asked to draft the project's instructions. Nothing is sent until the person sends it. */
+export function instructionsPrompt({ name, repos }: Pick<GatewayProject, 'name' | 'repos'>, now: string): string {
+  const where = repos.length ? ` (${repos.map((repo) => repo.name).join(', ')})` : ''
+  const ask = `Read the repositories of the project ${name}${where} and draft its project instructions: what every agent session in it reads first. Say how the project is laid out, which commands build and test it, the conventions to follow, and who to ask. Keep it short, for a project admin to save.`
+  return now.trim() ? `${ask}\n\nIts instructions now:\n\n${now.trim()}` : ask
 }

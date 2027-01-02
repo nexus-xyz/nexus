@@ -231,7 +231,15 @@ export default {
       await page.getByRole('textbox').filter({ hasText: 'npm run db:migrate' }).waitFor()
     },
   },
-  instructions: { path: at('instructions'), run: (page) => page.getByText('Write in short sentences.').waitFor() },
+  instructions: {
+    path: at('instructions'),
+    run: async (page) => {
+      await page.getByText('Write in short sentences.').waitFor()
+      await page.getByRole('button', { name: 'Draft in a session' }).waitFor()
+    },
+  },
+  // The list says which secret the setup script reads.
+  'secrets-named': { path: at('secrets'), run: (page) => page.getByRole('button', { name: /^Delete / }).first().waitFor() },
   new: {
     run: async (page) => {
       await open(page)

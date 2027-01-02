@@ -1,37 +1,43 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { GatewayProject, ProjectSetup } from '@shared/rest/projects'
-import { Loaded, Row, Section, useSave } from '@/features/settings'
+import { Loaded, Row, Section, Status, useSave } from '@/features/settings'
 import { navigate } from '@/models/navigation'
 import { addToDraft, readDraft } from '@/models/drafts'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { age } from '@/lib/format'
-import { Badge, Button, Textarea } from '@/ui'
+import { Button, Textarea } from '@/ui'
 import { Head } from './Head'
-import { DEFAULT_SCRIPT, setupPrompt, setupWords, who } from './words'
+import { DEFAULT_SCRIPT, setupPrompt, setupTone, setupWords, who } from './words'
 
 export function Setup({ project }: { project: GatewayProject }) {
   // Gateway says only how a check ended, so a running one is asked for again.
   const setup = useQuery({ queryKey: ['project-setup', project.id], queryFn: () => call('projects.setup', { project: project.id }), retry: false, refetchInterval: ({ state }) => (state.data?.status === 'verifying' ? 3_000 : false) })
+  const saving = useSave(['project-setup', project.id])
+  const [checking, setChecking] = useState(false)
+  const check = () => {
+    setChecking(true)
+    void saving.save(() => call('projects.checkSetup', { project: project.id }))
+  }
+  const again = project.admin && setup.data && setup.data.status !== 'verifying' && (
+    <Button size="sm" loading={checking && saving.busy} disabled={saving.busy} onClick={check}>
+      Check again
+    </Button>
+  )
   return (
     <>
-      <Head title="Setup" hint="A cloud machine clones the repositories, runs this script with the project's secrets, then starts the agent. Sessions on a computer don't run it." />
+      <Head title="Setup" hint="A cloud machine clones the repositories, runs this script with the project's secrets, then starts the agent. Sessions on a computer don't run it." action={again} />
       <Loaded query={setup} what="the setup">
-        {(data) => <Known project={project} setup={data} />}
+        {(data) => <Known project={project} setup={data} saving={saving} checking={checking} setChecking={setChecking} />}
       </Loaded>
     </>
   )
 }
 
-function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetup }) {
+function Known({ project, setup, saving, checking, setChecking }: { project: GatewayProject; setup: ProjectSetup; saving: ReturnType<typeof useSave>; checking: boolean; setChecking(checking: boolean): void }) {
   const [script, setScript] = useState<string>()
-  const { save, status, busy, error } = useSave(['project-setup', project.id])
-  const [checking, setChecking] = useState(false)
-  const check = () => {
-    setChecking(true)
-    void save(() => call('projects.checkSetup', { project: project.id }))
-  }
+  const { save, status, busy, error } = saving
   const store = (script: string) => {
     setChecking(false)
     void save(() => call('projects.saveSetup', { project: project.id, script })).then((saved) => saved && setScript(undefined))
@@ -48,7 +54,7 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
   return (
     <>
       <Section title="Check" action={checking && error && <span role="alert" className="text-sm text-destructive">Couldn&apos;t check. {error}</span>}>
-        <Row label={<Badge tone={words.tone}>{words.label}</Badge>} hint={words.detail}>
+        <Row label={<Status tone={setupTone[words.tone]}>{words.label}</Status>} hint={words.detail}>
           {project.admin && setup.needsGithub && (
             <Button size="sm" onClick={() => navigate('settings', { section: 'connections', row: 'github' })}>
               Connect GitHub
@@ -62,11 +68,6 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
           {setup.status === 'failed' && !setup.needsGithub && (
             <Button size="sm" onClick={inSession}>
               Fix it in a session
-            </Button>
-          )}
-          {project.admin && setup.status !== 'verifying' && (
-            <Button size="sm" loading={checking && busy} disabled={busy} onClick={check}>
-              Check again
             </Button>
           )}
         </Row>
