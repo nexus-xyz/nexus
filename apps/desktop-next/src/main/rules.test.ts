@@ -161,6 +161,18 @@ it('shows the newest sessions in the tray', () => {
   expect(trayRows({ signedIn: false, sessions, shortcut: null, updateReady: false }, act).map(({ label }) => label)).not.toContain('Recent')
 })
 
+it('lists the bots that wait on the person in the tray, and no others', () => {
+  const open = vi.fn()
+  const act = { panel: open, open, newWindow: open, command: open, path: open, update: open, quit: open }
+  const bot = (id: string, waits: boolean) => ({ id, name: `Bot ${id}`, avatar: '', company: false, status: waits ? ('you' as const) : ('idle' as const), asks: waits ? [{ id: `run:${id}`, kind: 'decision' as const, summary: '' }] : [], error: null })
+  const rows = trayRows({ signedIn: true, sessions: [], bots: { loaded: true, bots: [bot('a', true), bot('b', false)] }, shortcut: null, updateReady: false }, act)
+  const bots = rows.find(({ label }) => label === 'Bots (1 needs input)')!.submenu as { label: string; click(): void }[]
+  expect(bots.map(({ label }) => label)).toEqual(['Bot a  ·  Needs input'])
+  bots[0]!.click()
+  expect(open).toHaveBeenCalledWith('/bot/a')
+  expect(trayRows({ signedIn: true, sessions: [], bots: { loaded: true, bots: [bot('b', false)] }, shortcut: null, updateReady: false }, act).some(({ label }) => label?.startsWith('Bots'))).toBe(false)
+})
+
 describe('what comes from outside', () => {
   it('opens web addresses only', () => {
     expect(webUrl('https://example.com')).toBe('https://example.com/')

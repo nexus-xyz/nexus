@@ -106,6 +106,17 @@ const cantPay = (on: Page) =>
 
 export default {
   sidebar: { world, path: '/', run: (on) => row(on, 'Shepherd, needs input').waitFor() },
+  // A bot that waits is under "Needs input" with the sessions, and counts in its number.
+  'sidebar-needs': {
+    world,
+    path: '/',
+    run: async (on) => {
+      const needs = on.getByRole('button', { name: /^Needs input \d+$/ })
+      if ((await needs.getAttribute('aria-expanded')) !== 'true') await needs.click()
+      await on.getByRole('button', { name: 'Shepherd, bot, needs input' }).waitFor()
+      assert.match((await needs.getAttribute('aria-label')) ?? '', /^Needs input \d+$/)
+    },
+  },
   'sidebar-all': {
     world,
     path: '/',

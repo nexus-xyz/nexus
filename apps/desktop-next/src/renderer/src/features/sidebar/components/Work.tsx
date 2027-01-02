@@ -1,7 +1,8 @@
 import type { SidebarGroup } from '@shared/view-models'
 import { memo, Suspense, useEffect, useRef, useState } from 'react'
 import { AlarmClock, BellDot, CircleCheck, Download, FolderOpen, FolderPlus, LayoutList, Plus, SquarePen, X } from 'lucide-react'
-import { BotsGroup, Held, keepRows, NexusFound, useHeldRows } from '@/features/bots'
+import { BotsGroup, Held, keepRows, NexusFound, useHeldRows, WaitingBots } from '@/features/bots'
+import { useBotsWaiting } from '@/models/botAttention'
 import { CloudNotYet } from '@/features/safety'
 import { Following } from '@/features/team'
 import { useAccess } from '@/models/access'
@@ -239,9 +240,11 @@ const Bots = memo(function Bots() {
   )
 })
 
-/** The sessions that wait on the person, wherever they are filed. */
+/** The sessions and bots that wait on the person, wherever they are filed. */
 const NeedsYou = memo(function NeedsYou() {
   const waiting = useSidebar((s) => s.rail.waiting)
+  const bots = useBotsWaiting()
+  const count = waiting.length + bots.length
   const [open, toggle] = useFold('needs-you')
   return (
     <div>
@@ -250,12 +253,22 @@ const NeedsYou = memo(function NeedsYou() {
         className="text-foreground!"
         label="Needs input"
         aria-expanded={open}
-        aria-label={waiting.length > 0 ? `Needs input ${waiting.length}` : 'Needs input'}
+        aria-label={count > 0 ? `Needs input ${count}` : 'Needs input'}
         onClick={toggle}
-        trailing={waiting.length > 0 && <Swap of={waiting.length} className="h-4.5 min-w-4.5 shrink-0 justify-center rounded-full bg-selected px-1.5 text-xs font-medium tabular-nums text-foreground">{waiting.length}</Swap>}
+        trailing={count > 0 && <Swap of={count} className="h-4.5 min-w-4.5 shrink-0 justify-center rounded-full bg-selected px-1.5 text-xs font-medium tabular-nums text-foreground">{count}</Swap>}
       />
       <Collapse open={open}>
-        <AnimatedList>{waiting.length > 0 ? waiting.map((row) => <SessionRow key={viewOf(row.id)} row={row} indent />) : <div key="none" className="flex h-line items-center pl-8 text-sm text-faint">Nothing needs your input</div>}</AnimatedList>
+        <AnimatedList>
+          {count === 0 && <div key="none" className="flex h-line items-center pl-8 text-sm text-faint">Nothing needs your input</div>}
+          {bots.length > 0 && (
+            <div key="bots">
+              <Suspense>
+                <WaitingBots bots={bots} />
+              </Suspense>
+            </div>
+          )}
+          {waiting.map((row) => <SessionRow key={viewOf(row.id)} row={row} indent />)}
+        </AnimatedList>
       </Collapse>
     </div>
   )
