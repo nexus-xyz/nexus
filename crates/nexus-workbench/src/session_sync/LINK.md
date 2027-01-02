@@ -141,7 +141,7 @@ compatibility); unknown fields → ignore.
   → `{"type":"reply","id","reply":<the same JSON the computer seals today as the reply>}`.
   Same handling code, same policy checks; the link replaces seal+sign+mailbox. Every `reply.reply` carries
   `requestId` and `computerId` copied from the request whenever the request's `id` is readable, refusals included.
-- Code commands (send, stop, approve):
+- Code commands (send, stop, approve, model, continueAtReset):
   `{"type":"command","id":"<uuid>","threadId","action":<the same action JSON as today's sealed command>}`
   → `{"type":"command.state","id","state":"claimed"|"completed"|"rejected","reason"?}`.
   Same allowlist, same "never run twice" reservation by id, same content policy and per-phone grant checks.

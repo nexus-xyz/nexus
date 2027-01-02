@@ -312,7 +312,7 @@ impl ClientTransport for GatewayBackend {
                                 .get("origin")
                                 .and_then(|v| serde_json::from_value::<c::Origin>(v.clone()).ok())
                                 .unwrap_or(c::Origin::Unknown);
-                            opened = json!({"state":"open","seq":seq,"at":p["at"],"thread":{"localId":h["local_id"],"title":h["title"],"projectName":h["project_name"],"projectPath":h["project_path"],"origin":origin},"event":body});
+                            opened = json!({"state":"open","seq":seq,"at":p["at"],"thread":{"localId":h["local_id"],"title":h["title"],"projectName":h["project_name"],"projectPath":h["project_path"],"origin":origin,"limited":h["limited"]},"event":body});
                         }
                     }
                 }

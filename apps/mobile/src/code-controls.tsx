@@ -27,6 +27,9 @@ import { useCodeControl } from "./use-code-control";
 import { useCodeDraft, useCodeStores } from "./use-code-draft";
 import { useLate } from "./use-late";
 import { useNow } from "./use-now";
+import { StopRowView } from "./stop-row-view";
+import { CONTINUE, continueShown, limitRow } from "./stop-rows";
+import type { SyncedLimitStop } from "@nexus/kit/synced-sessions";
 
 type Approval = Extract<SessionEvent, { kind: "approval" }>;
 interface Props {
@@ -57,6 +60,8 @@ interface Props {
   holdSend?: boolean;
   /** Said above the composer. */
   notice?: React.ReactNode;
+  /** The plan stopped the last turn at its usage limit, as the runner last sealed it: the limit row. */
+  limited?: SyncedLimitStop;
 }
 
 /**
@@ -75,7 +80,7 @@ export function CodeControls(props: Props) {
 
 type Control = ReturnType<typeof useCodeControl>;
 
-export function CodeControlForm({ events, agent, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote, holdSend = false, notice }: Pick<Props, "events" | "agent" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote" | "holdSend" | "notice"> & { control: Control; draftStore?: CodeDraftStore }) {
+export function CodeControlForm({ events, agent, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote, holdSend = false, notice, limited }: Pick<Props, "events" | "agent" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote" | "holdSend" | "notice" | "limited"> & { control: Control; draftStore?: CodeDraftStore }) {
   const theme = useTheme();
   const delivered = control.delivery.kind === "completed" && control.delivery.action.kind === "send" ? control.delivery.action.text : undefined;
   const [draft, setDraft] = useCodeDraft(draftStore, unsentText(control.delivery), delivered);
@@ -144,6 +149,10 @@ export function CodeControlForm({ events, agent, running, unlocked, checkingKey 
   const stopping = running && !draft.trim() && !asleep;
   const cannotSend = pending || holdSend || !draft.trim();
   const sendLater = canSendLater({ ready, asleep, stopping, delivery: control.delivery });
+  // The rows after a turn stopped short wait while a command is on its way: the transcript moves on once it lands.
+  const limitRowNow = useMemo(() => limitRow(limited, { agent, running, events, now: Date.now() }), [limited, agent, running, events]);
+  const interrupted = useMemo(() => continueShown(events, running, !!limitRowNow), [events, running, limitRowNow]);
+  const stopRows = unlocked && open.length === 0 && !pending;
 
   return (
     <View style={styles.dock}>
@@ -195,6 +204,7 @@ export function CodeControlForm({ events, agent, running, unlocked, checkingKey 
           onRetry={() => { haptic("tap"); void control.retry(slot); }} onStopChecking={() => { haptic("tap"); control.stopChecking(slot); }}
           onCancel={() => { haptic("tap"); void control.cancel(slot); }} onRecheck={() => { haptic("tap"); void control.recheck(slot); }} />
       ))}
+      {stopRows ? <StopRowView limit={limitRowNow} interrupted={interrupted} disabled={!ready || holdSend} onSubmit={submit} /> : null}
       {notice}
       <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -248,9 +258,9 @@ function useReceipt(delivery: Delivery): string | null {
   return underway && !slow ? null : deliveryText(delivery);
 }
 
-/** The text of a message still on its way: the composer keeps it until the computer confirms. */
+/** The text of a message still on its way: the composer keeps it until the computer confirms. Continue's is not the draft's. */
 function unsentText(delivery: Delivery): string {
-  return delivery.kind !== "completed" && "action" in delivery && delivery.action.kind === "send" ? delivery.action.text : "";
+  return delivery.kind !== "completed" && "action" in delivery && delivery.action.kind === "send" && delivery.action.text !== CONTINUE ? delivery.action.text : "";
 }
 
 function failedDelivery(delivery: Delivery): boolean {

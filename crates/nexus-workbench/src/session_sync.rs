@@ -157,6 +157,16 @@ pub(crate) struct PrivateThread {
     pub project_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::computer::Origin>,
+    /// The plan stopped the last turn at its usage limit (`ThreadSummary::limited`), as it stood when this event was
+    /// sealed: the phone's limit row. Absent: no limit stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<crate::event::LimitStop>,
+}
+
+/// The stored `threads.limit_stop` column, as [`PrivateThread::limited`] carries it. A value this build does not read is
+/// no limit stop.
+pub(crate) fn limit_stop_of(column: Option<String>) -> Option<crate::event::LimitStop> {
+    column.and_then(|json| serde_json::from_str(&json).ok())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -860,6 +870,7 @@ fn plaintext(header: &PrivateThread, row: &RawEvent) -> SyncResult<Vec<u8>> {
             title: header.title.clone(),
             project_name: header.project_name.clone(),
             project_path: header.project_path.clone(),
+            limited: header.limited,
         },
         event_json: row.body.clone(),
     };

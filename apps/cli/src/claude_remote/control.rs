@@ -525,6 +525,7 @@ impl Control {
             Action::Send { text } => self.send(&text),
             Action::Stop => self.stop(),
             Action::Model { model } => self.model(&model),
+            Action::ContinueAtReset { .. } => Err(notices::NO_LIMIT_STOP.into()),
             Action::Approve {
                 request_id,
                 decision,

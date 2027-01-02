@@ -1,5 +1,6 @@
 import { originLabel } from "@nexus/kit/session-history";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
+import { limitStopOf } from "@/stop-rows";
 import { router, useNavigation } from "expo-router";
 import { DrawerActions } from "expo-router/react-navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -116,6 +117,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   const images = useMemo(() => new Map(timeline.images.map((image) => [image.id, image])), [timeline.images]);
   const terminal = useMemo(() => terminalCommands(timeline.events), [timeline.events]);
   const title = latestTitle(view.events);
+  const limited = useMemo(() => limitStopOf(view.events), [view.events]);
   const unread = unreadCounts(view.events);
   const computerId = view.computerId ?? "";
   const remote = useComputerSession(cloud ? "" : computerId, threadId);
@@ -269,7 +271,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
           {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
           <CodeControls key={threadId} core={core} threadId={threadId} agent={view.thread?.agent ?? undefined} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
-            unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt}
+            limited={limited} unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt}
             holdSend={startFiles.pending} notice={<CloudStartNotice files={startFiles} onAttach={() => {
               haptic("tap");
               // This composer takes no files; the cloud screen's does.

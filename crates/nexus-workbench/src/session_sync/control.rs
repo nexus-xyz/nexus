@@ -19,7 +19,8 @@ mod answer;
 /// The notices each phone command leaves in the session, in the same words on every runner (the CLI's too).
 pub mod notices {
     pub use super::answer::{
-        Rejection, SENT, STOPPED, approval_notice, model_notice, next_model_notice, rejected_notice,
+        NO_LIMIT_STOP, Rejection, SENT, STOPPED, approval_notice, continue_at_reset_notice, model_notice,
+        next_model_notice, rejected_notice,
     };
 }
 
@@ -110,7 +111,7 @@ impl Command {
         };
         let longest = match self.action {
             Action::Send { .. } => WAIT_MS,
-            Action::Stop | Action::Approve { .. } | Action::Model { .. } => SHORT_MS,
+            Action::Stop | Action::Approve { .. } | Action::Model { .. } | Action::ContinueAtReset { .. } => SHORT_MS,
         };
         sent_at <= now.saturating_add(SKEW_MS) && now <= sent_at.saturating_add(longest + SKEW_MS)
     }
@@ -140,13 +141,18 @@ pub enum Action {
     Model {
         model: String,
     },
+    /// The limit row's "Continue at reset" (`on`) or "Don't continue at reset", on a session its plan's usage limit
+    /// stopped. A runner that predates it refuses it as an unknown action.
+    ContinueAtReset {
+        on: bool,
+    },
 }
 
 impl Action {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Action::Send { text } => !text.trim().is_empty() && text.len() <= MAX_COMMAND_BYTES,
-            Action::Stop => true,
+            Action::Stop | Action::ContinueAtReset { .. } => true,
             Action::Model { model } => {
                 // A model id is one word: a runner may type it into a terminal after `/model`.
                 !model.is_empty()
@@ -775,6 +781,17 @@ impl Workbench {
                 )?;
                 notice(answer::model_notice(&model))
             }
+            // As the desktop's limit row. Refused, with the core's words, on a session with no stop to continue from.
+            Action::ContinueAtReset { on } => {
+                self.update(
+                    local,
+                    crate::ThreadPatch {
+                        continue_at_reset: Some(on),
+                        ..crate::ThreadPatch::default()
+                    },
+                )?;
+                notice(answer::continue_at_reset_notice(on).into())
+            }
         }
     }
 }
@@ -805,7 +822,17 @@ impl Performer for OwnedDesktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTROLLED_RECENTLY_MS, ControlAsk, ControlledFrom, ago};
+    use super::{Action, CONTROLLED_RECENTLY_MS, ControlAsk, ControlledFrom, ago};
+
+    #[test]
+    fn reads_continue_at_reset_from_a_phone_and_refuses_extra_fields() {
+        let action: Action = serde_json::from_str(r#"{"kind":"continueAtReset","on":false}"#)
+            .expect("a phone's continueAtReset command parses");
+        assert!(matches!(action, Action::ContinueAtReset { on: false }));
+        assert!(action.valid());
+        assert!(serde_json::from_str::<Action>(r#"{"kind":"continueAtReset","on":true,"at":1}"#).is_err());
+        assert!(serde_json::from_str::<Action>(r#"{"kind":"continueAtReset"}"#).is_err());
+    }
 
     #[test]
     fn a_hidden_character_shows_in_the_name_of_a_device_that_asks() {

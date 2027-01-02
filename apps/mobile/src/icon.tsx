@@ -6,6 +6,7 @@ import regular from "expo-symbols/androidWeights/regular";
 const NAMES = {
   send: { ios: "arrow.up", android: "arrow_upward" },
   stop: { ios: "stop.fill", android: "stop" },
+  play: { ios: "play", android: "play_arrow" },
   compose: { ios: "square.and.pencil", android: "edit_square" },
   settings: { ios: "gearshape", android: "settings" },
   chevron: { ios: "chevron.down", android: "expand_more" },

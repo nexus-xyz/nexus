@@ -99,7 +99,9 @@ export function CodeControlPreview({ initial = "Approval" }: { initial?: Scenari
           ? [{ kind: "notice", text: "The preview run stopped." }]
           : action.kind === "model"
             ? [{ kind: "notice", text: `Your phone changed the model to ${action.model}.` }]
-            : [{ kind: "approvalResolved", requestId: action.requestId, decision: action.decision, message: action.message }, { kind: "text", text: action.decision === "deny" ? "Your refusal reached the session." : "Your answer reached the session. This demonstration does not run commands." }];
+            : action.kind === "continueAtReset"
+              ? [{ kind: "notice", text: action.on ? "Your phone set this session to continue when the plan's limit resets." : "Your phone turned off continuing when the plan's limit resets." }]
+              : [{ kind: "approvalResolved", requestId: action.requestId, decision: action.decision, message: action.message }, { kind: "text", text: action.decision === "deny" ? "Your refusal reached the session." : "Your answer reached the session. This demonstration does not run commands." }];
       setEvents((held) => [...held, ...fresh, { kind: "turnEnd", status: action.kind === "stop" ? "interrupted" : "completed" }]);
     }, 3500));
   };

@@ -22,6 +22,18 @@ export interface PrivateThread {
   projectName: string;
   projectPath: string;
   origin?: ExecutionOrigin;
+  /** The plan stopped the last turn at its usage limit, as the runner stood when it sealed this event. Absent: no stop. */
+  limited?: SyncedLimitStop;
+}
+
+/** A turn the person's plan stopped at its usage limit (nexus-workbench's `LimitStop`). */
+export interface SyncedLimitStop {
+  /** When the limit resets, ms since 1970; null when the agent did not say. */
+  resetsAt: number | null;
+  /** The session goes on by itself at `resetsAt`. */
+  scheduled: boolean;
+  /** The plan's maker would take the next call from paid credits: nothing goes on before the reset unless the person says so. */
+  credits: boolean;
 }
 
 /**
@@ -278,10 +290,18 @@ function readPlaintextValue(value: Record<string, unknown>): Pick<Extract<Opened
     return {
       at: value.at,
       thread: { localId: text("local_id"), title: text("title"), projectName: text("project_name"), projectPath: text("project_path"),
-        ...(origin ? { origin } : {}) },
+        ...(origin ? { origin } : {}), ...limitedOf(thread.limited) },
       event: event as { kind: string } & Record<string, unknown>,
     };
   } catch {
     return undefined;
   }
+}
+
+/** nexus-workbench's `LimitStop`, read strictly: anything else is no stop. */
+function limitedOf(value: unknown): { limited?: SyncedLimitStop } {
+  if (!value || typeof value !== "object") return {};
+  const { resetsAt, scheduled, credits } = value as Record<string, unknown>;
+  if (typeof scheduled !== "boolean") return {};
+  return { limited: { resetsAt: typeof resetsAt === "number" && Number.isFinite(resetsAt) ? resetsAt : null, scheduled, credits: credits === true } };
 }

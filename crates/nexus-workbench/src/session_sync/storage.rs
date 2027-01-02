@@ -319,12 +319,13 @@ impl Store {
         &self,
         target: &Target,
     ) -> Checked<(PrivateThread, crate::event::SessionAgent, Vec<RawEvent>)> {
-        let (title, name, path, agent): (String, String, String, String) = db(self.db.query_row(
-            "select t.title, coalesce(p.name, ''), coalesce(p.path, ''), t.agent
-             from known_threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
-            params![target.local, target.identity.scope],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ))?;
+        let (title, name, path, agent, limited): (String, String, String, String, Option<String>) =
+            db(self.db.query_row(
+                "select t.title, coalesce(p.name, ''), coalesce(p.path, ''), t.agent, t.limit_stop
+                 from known_threads t left join projects p on p.id = t.project_id where t.id = ?1 and t.scope = ?2",
+                params![target.local, target.identity.scope],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            ))?;
         if title.len() + name.len() + path.len() + target.local.len() > 16 * 1024 {
             return Err(FailureKind::TooLarge);
         }
@@ -362,6 +363,7 @@ impl Store {
                 title,
                 project_name: name,
                 project_path: path,
+                limited: crate::session_sync::limit_stop_of(limited),
             },
             agent,
             events,

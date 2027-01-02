@@ -4,6 +4,8 @@ export type CodeAction =
   | { kind: "stop" }
   /** The model for the session's next turns, as the computer's agent offers name it. The runner says when it applies. */
   | { kind: "model"; model: string }
+  /** The limit row's "Continue at reset" (`on`) or "Don't continue at reset". A runner before it refuses it. */
+  | { kind: "continueAtReset"; on: boolean }
   | { kind: "approve"; requestId: string; decision: "allow" | "allowSession" | "deny"; message: string | null; answers: Record<string, string | string[]> | null };
 
 export interface CodeCommandEnvelope {
