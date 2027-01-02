@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventStream, part, Refused, type Routes } from '../routes'
+import { sheetProblemOf } from '../sheet'
 import { boardProblem } from '../whiteboard'
 import type { World } from '../world'
 import { pageNow, textOf, typedText, writeText } from './library'
@@ -23,8 +24,9 @@ const versionOf = (world: World, id: string) => {
 const MOST = 256 * 1024 * (4 / 3)
 
 const looked = (world: World, id: string, text: string) => {
-  const bad = pageNow(world, id).format === 'board' && boardProblem(text)
-  if (bad) throw new Refused(422, 'page_board_invalid', bad)
+  const { format } = pageNow(world, id)
+  const bad = format === 'board' ? boardProblem(text) : format === 'sheet' ? sheetProblemOf(text) : undefined
+  if (bad) throw new Refused(422, `page_${format}_invalid`, bad)
 }
 /** A version, by anybody: every editor and reader hears of it. */
 export function write(world: World, id: string, text: string) {

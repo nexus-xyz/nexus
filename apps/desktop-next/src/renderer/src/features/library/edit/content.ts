@@ -11,6 +11,8 @@ export interface Content {
   write(doc: Y.Doc, next: string): void
   /** What was made of `base` here, and what was made of it elsewhere, as one. Where both changed the same, `ours` stays. */
   merge(base: string, ours: string, theirs: string): string
+  /** A source as `read` would write it, for a format that others may write in another way. What is only written another way is no edit. */
+  tidy?(source: string): string
 }
 
 /** A page that is text. */

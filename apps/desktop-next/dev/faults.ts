@@ -6,6 +6,7 @@ import { hashOf, inSession } from './hash'
 import { typedTests } from './typed'
 import { canvasTests } from './canvas-editing'
 import { editingTests } from './editing'
+import { sheetTests } from './sheet-editing'
 import { whiteboardTests } from './whiteboard-editing'
 
 // `npm run faults`: what must hold when something breaks. The real page on the fake, with one named call delayed, lost
@@ -1511,7 +1512,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }), whiteboardTests({ go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }), whiteboardTests({ go }), sheetTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

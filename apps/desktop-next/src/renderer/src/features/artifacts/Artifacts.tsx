@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, LibraryBig } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Actions, canRemix, CommentsButton, EditButton, exported, mayEdit, PageEdit, PageView, Remix, noteCanvas, ShareDialog, SharedSession, type Units, useLibrary, useOpened, usePage, usePointing, useThreads, Waiting } from '@/features/library'
+import { Actions, canRemix, CommentsButton, EditButton, exported, inPlace, mayEdit, PageEdit, PageView, Remix, noteCanvas, ShareDialog, SharedSession, type Units, useLibrary, useOpened, usePage, usePointing, useThreads, Waiting } from '@/features/library'
 import { setMaximized, usePane } from '@/models/pane'
 import { useLive, useWhole } from '@/models/sessions'
 import { editArtifact, pageKey, showArtifacts, showVersion, useArtifact } from '@/models/workbench/artifacts'
@@ -61,10 +61,10 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
   const own = !!id && (!!listed?.own || !!mine || comments.owner)
   // A page that no list has yet acts as one of the person's own: Gateway still decides.
   const row: LibraryRow | undefined = listed ?? (id ? { key: open, id, own, page: true, pageId: id, title, format: page.data?.format ?? 'html', version: latest, by: '', mine: own, outside: false, revoked: false, audience: '', reach: 'you', link: '', viewerUrl: '', updatedAt: '' } : undefined)
-  // Not before its format is known: a whiteboard is no text.
+  // Not before its format is known: a whiteboard and a sheet are no text.
   const edits = !!about && !!row && !!(listed || page.data) && mayEdit({ ...row, own })
   // A design and a deck are edited where they are.
-  const canvas = useOpened((all) => !!all[about ?? '']?.canvas) && row?.format !== 'board'
+  const canvas = useOpened((all) => !!all[about ?? '']?.canvas) && inPlace(row?.format)
   if (edits && editing && !canvas) return <PageEdit page={about} title={title} format={row.format} row={own ? { ...row, own } : undefined} session={session} onCanvas={(kind) => noteCanvas(about, kind)} onDone={() => editArtifact(session, false)} />
   const edited = edits && !!editing
   const version = edited ? 0 : asked

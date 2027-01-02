@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { canvasOf, DECK_SOURCE, DESIGN_SOURCE } from '../canvas'
+import { SHEET_SOURCE, sheetPage } from '../sheet'
 import { boardPage, boardText } from '../whiteboard'
 import { START } from '../data'
 import { Bytes, part, Refused, type Routes } from '../routes'
@@ -28,6 +29,7 @@ interface FakePage {
 const pages = (): FakePage[] => [
   { id: 'pag_art_3', title: 'Spend dashboard', format: 'html', latestVersion: 4, updatedAt: ago(7), poster: 'spend' },
   { id: 'pag_board', title: 'Onboarding flow', format: 'board', latestVersion: 1, updatedAt: ago(90) },
+  { id: 'pag_sheet', title: 'Team costs', format: 'sheet', latestVersion: 1, updatedAt: ago(120) },
 ]
 // A data: address stands in for the separate origin that real frames come from. The scripts say to the window around
 // them what the pages host's own do: a marked passage, and the pins of a board's Comment tool.
@@ -53,6 +55,7 @@ export function textOf(world: World, id: string, version: number): string {
   const page = insideOf(world, id)
   if (page.format === 'md') return DOC(page.title)
   if (page.format === 'board') return WHITEBOARD
+  if (page.format === 'sheet') return SHEET_SOURCE
   if (id === 'pag_design') return DESIGN_SOURCE
   if (id === 'pag_deck') return DECK_SOURCE
   return `<h1 style="font-size:24px;margin:0 0 4px">${page.title}</h1>\n<p style="color:#666;margin:0 0 20px">November 2026</p>\n${version > 4 ? '<h2 style="font-size:16px">By team</h2>\n' : ''}<div style="display:flex;gap:12px;align-items:flex-end;height:160px">\n${BARS.replaceAll('</div>', '</div>\n')}</div>\n<p>Spend went up by 12% this month, most of it in the last week.</p>\n<button style="font:inherit;padding:6px 14px">Set a budget</button>\n`
@@ -68,7 +71,7 @@ export const typedText = (world: World, id: string, text: string) => void (writt
 export const pageNow = (world: World, id: string) => insideOf(world, id)
 /** Enough of Markdown for a page to look like one. */
 const drawn = (text: string, format: string) =>
-  format === 'board' ? boardPage(text) : format !== 'md'
+  format === 'board' ? boardPage(text) : format === 'sheet' ? sheetPage(text) : format !== 'md'
     ? text
     : text
         .split(/\n{2,}/)
@@ -103,7 +106,6 @@ function partOf<T>(name: string, all: readonly T[], query: URLSearchParams) {
 }
 
 const DOC = (title: string) => `# ${title}\n\nWe open to everyone on **3 March**. Until then forty teams use it, and we fix what they find in the order they find it.\n\n## What has to be true\n\n- A new person makes something in the first five minutes\n- Nothing they typed is ever lost\n- Support answers within a day\n\n## Who does what\n\n| Part | Who | By |\n| --- | --- | --- |\n| Start page | Ana | 12 Jan |\n| Prices | Jonas | 20 Jan |\n| Help | Mei | 2 Feb |\n\nEach Friday we look at what came in and drop what does not matter.\n\n> The first version is for people we can call.\n\n## After the launch\n\nTwo quiet weeks, then the phone.`
-const SHEET = { tabs: [{ id: 'a', name: 'Plan', cells: Object.fromEntries([['Team', 'People', 'Per month', 'Change'], ['Product', 9, 48200, 0.04], ['Design', 4, 21500, 0], ['Support', 6, 19800, 0.12], ['Research', 3, 17300, -0.03], ['Marketing', 5, 26400, 0.08], ['Operations', 2, 9100, 0], ['Total']].flatMap((row, n) => [...row, ...(n === 7 ? [null, null] : [])].map((value, at) => [`${'ABCD'[at]}${n + 1}`, value === null ? { formula: `=SUM(${'ABCD'[at]}2:${'ABCD'[at]}7)`, format: { bold: true } } : { value, format: { bold: n === 0 || n === 7, ...(at === 2 && n && { number: 'currency' }), ...(at === 3 && n && { number: 'percent' }) } }]))) }] }
 const shape = (type: string, x: number, y: number, w: number, h: number, z: string, color: string, text: string, extra: object = {}) => ({ type, x, y, w, h, z, color, text, fill: 'tint', size: 'm', ...extra })
 const line = (from: string, to: string, z: string) => ({ type: 'connector', from: { shape: from }, to: { shape: to }, z, color: 'gray', arrows: 'end' })
 const WHITEBOARD = boardText({ shapes: { t: shape('text', 0, -70, 500, 40, 'a', 'ink', 'From the invitation to the first session', { size: 'l' }), a: shape('rect', 0, 20, 170, 80, 'b', 'ice', 'Opens the link'), b: shape('rect', 270, 20, 170, 80, 'c', 'ice', 'Signs in'), c: shape('diamond', 530, -10, 190, 140, 'd', 'apricot', 'Has a project?'), d: shape('rect', 530, 220, 190, 80, 'e', 'mint', 'Starts a session', { fill: 'solid' }), e: shape('sticky', 0, 180, 170, 150, 'f', 'iris', 'Most people stop here on a phone'), f: shape('sticky', 220, 200, 170, 150, 'g', 'orchid', 'Ask for the name later'), ab: line('a', 'b', 'h'), bc: line('b', 'c', 'i'), cd: line('c', 'd', 'j') }})
@@ -172,7 +174,6 @@ export default {
   'GET /v1/pages/:id/versions/:version/source': ({ world, params }) => {
     const page = insideOf(world, params.id)
     if (params.version !== 'latest' && !(Number(params.version) >= 1 && Number(params.version) <= page.latestVersion)) throw new Refused(404, 'not_found', 'No such version.')
-    if (page.format === 'sheet') return SHEET
     return new Bytes(Buffer.from(textOf(world, params.id!, params.version === 'latest' ? page.latestVersion : Number(params.version))), 'text/plain; charset=utf-8')
   },
   'GET /v1/pages/:id/comments': ({ world, params }) => ({ comments: commentsOf(world, params.id), owner: true }),
