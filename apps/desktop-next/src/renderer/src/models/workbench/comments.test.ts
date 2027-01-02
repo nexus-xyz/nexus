@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readDraft } from '../drafts'
-import { type Route, useNavigation } from '../navigation'
-import { addComment, commentsOf, promptText, rangeLabel, removeComments } from './comments'
-import { useBotPlace } from './place'
+import { addComment, commentsOf, commentText, promptText, rangeLabel, removeComments } from './comments'
 
 describe('diff comments', () => {
   it('names lines by the new file, or the old when only removed ones are picked', () => {
@@ -18,11 +15,10 @@ describe('diff comments', () => {
     expect(promptText([], ' x ')).toBe(' x ')
   })
 
-  it("goes into a bot's message box as text while its page looks into the session", () => {
-    useNavigation.setState({ route: { name: 'bot', params: { bot: 'b1' } } as Route })
-    useBotPlace.setState({ bot: 'b1', session: 'b-session' })
-    addComment('b-session', 'a.ts', [{ sign: '+', text: 'x', new: 2 }], 'Why?')
-    expect(commentsOf('b-session')).toEqual([])
-    expect(readDraft('bot:b1')).toBe('In `a.ts`, line 2:\n\n```diff\n+x\n```\n\nWhy?')
+  it('is the same words in a box with no chips, and nothing when empty', () => {
+    const lines = [{ sign: '+' as const, text: 'x', new: 2 }]
+    addComment('t', 'a.ts', lines, 'Why?')
+    expect(commentText('a.ts', lines, ' Why? ')).toBe(promptText(commentsOf('t'), ''))
+    expect(commentText('a.ts', lines, '  ')).toBe('')
   })
 })

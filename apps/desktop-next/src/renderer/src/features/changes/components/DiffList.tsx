@@ -3,7 +3,10 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { keepPlace, placeOf } from '@/models/places'
 import { ArrowRight, ChevronDown, ChevronUp, MessageSquarePlus, Undo2, X } from 'lucide-react'
 import type { FileDiff } from '@shared/nexus-kit/protocol/types'
-import { addComment, rangeLabel, setWriting, useWriting } from '@/models/workbench/comments'
+import { botKey } from '@shared/botNews'
+import { addToDraft } from '@/models/drafts'
+import { botAt } from '@/models/ide'
+import { addComment, commentText, rangeLabel, setWriting, useWriting } from '@/models/workbench/comments'
 import { keeps } from '@/models/workbench/discard'
 import { openFile } from '@/models/workbench/files'
 import { openOverlay } from '@/models/overlay'
@@ -233,7 +236,10 @@ export function DiffList({ session, files, split, folded, onFold, place, show, f
                     onText={(text) => written && setWriting(session, { ...written, text })}
                     onCancel={close}
                     onAdd={(text) => {
-                      addComment(session, row.path, chosen, text, place)
+                      // A bot's message is words only, with no chips: the comment goes into its box as the words it sends.
+                      const bot = botAt(session)
+                      if (bot === undefined) addComment(session, row.path, chosen, text, place)
+                      else addToDraft(botKey(bot), commentText(row.path, chosen, text, place))
                       close()
                     }}
                   />
