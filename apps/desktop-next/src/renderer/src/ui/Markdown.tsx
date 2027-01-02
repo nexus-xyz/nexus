@@ -284,7 +284,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, whole 
   const components = files ? COMPONENTS : PLAIN
   const content = files && !code ? asPaths(source) : source
   return (
-    <div className="prose selectable">
+    <div className="prose selectable" data-streaming={streaming || undefined}>
       <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={repair(content, streaming)} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined} rehypePlugins={whole ? directed : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
         {withoutMarks(content, !!plugins.math)}

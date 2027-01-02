@@ -290,3 +290,25 @@
   padding: 0;
   gap: 2px;
 }
+
+/*
+ * While an answer streams: a new block fades in, and a soft veil in the page's own colour lies on the words that came last,
+ * so that they come out of the page and do not pop up. One box for the whole answer, whatever its length.
+ */
+.prose[data-streaming] > * > * {
+  transition: opacity var(--blend);
+  @starting-style {
+    opacity: 0;
+  }
+}
+.prose[data-streaming] > :last-child > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.prose[data-streaming] > :last-child > :is(ul, ol):last-child > li:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 72px;
+  height: 22px;
+  margin-left: -72px;
+  vertical-align: bottom;
+  background: linear-gradient(to right, transparent, var(--color-fade));
+  pointer-events: none;
+}

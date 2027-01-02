@@ -251,7 +251,7 @@ Lint refuses a duration, a curve, an animation, a shadow, a corner or a colour o
 | Content that is not here yet | `Loaded` with a `Skeleton` |
 | How a session is | `StatusMark` |
 | Any other thing that is pressed | `transition-state`, and `press` for a button |
-| A card or line that comes into a view | `animate-arrive`; in place, `animate-fade` |
+| A card or line that comes into a view | `animate-arrive`; in place, `animate-fade`; what the person sent, `animate-sent` |
 
 Motion has names for what it is for: `--press`, `--hover`, `--pop`, `--move`, `--reveal`, `--panel`, `--swap` in `tokens.css`. Each has its curve. What leaves is quicker than what comes (`--pop-out`).
 

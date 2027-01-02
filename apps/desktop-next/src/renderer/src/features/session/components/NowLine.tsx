@@ -1,21 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { STEP } from '@shared/nexus-agent/words'
+import { lost, useAhead, useIsAhead } from '../thinks'
 import { type Row, useLive, useSessionRow, useStopping } from '@/models/sessions'
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { clock } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
-import { BreathingMark, DotStrip, pickSolid, Solid, StatusMark } from '@/ui'
+import { DotStrip, StatusMark } from '@/ui'
 import { asksToAct } from '../prompts'
 import { startedOf } from '../subsessions'
 import { callNow, LiveCall, liveCall } from './LiveCall'
+import { LiveMark } from './LiveMark'
+import { Ahead } from './StepsCard'
 import { canLeave, ToBackground } from './ToBackground'
 
 /**
  * What the agent does right now: "Reading · 0:12  Esc to stop". `showsLast`: the step that runs is on the screen above.
- * `saysWaits`: its card says when it waits for the person.
+ * `saysWaits`: its card says when it waits for the person. `carded`: the card above says too when the agent thinks.
  */
-export function NowLine({ session, showsLast, saysWaits }: { session: string; showsLast: boolean; saysWaits: boolean }) {
+export function NowLine({ session, showsLast, saysWaits, carded, holds, began }: { session: string; showsLast: boolean; saysWaits: boolean; carded?: 'open' | 'shut'; /** Hears that a card stands here, which the first step takes over. */ holds(on: boolean): void; /** The card of the start stood here. */ began: boolean }) {
   // A request is only counted on the row. It waits for the person as much as a prompt does.
   const requests = (useSessionRow(session)?.details?.openRequests ?? 0) > 0
   const waits = useLive(session, (s) => requests || s.prompts.length > 0)
@@ -33,24 +36,33 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   // Keep the expandable step. Announce the call without drawing it twice.
   const repeated = useLive(session, ({ rows, status }) => {
     const last = rows.at(-1)
-    return showsLast && !lost(status) && ((last?.kind === 'thinking' && !!last.streaming) || (last?.kind === 'tool' && last.state === 'running' && last.name !== 'AskUserQuestion' && !startedOf(last)))
+    return showsLast && !lost(status) && (last?.kind === 'thinking' || (last?.kind === 'tool' && last.state === 'running' && last.name !== 'AskUserQuestion' && !startedOf(last)))
+  })
+  // Words that come say themselves that it writes.
+  const writes = useLive(session, ({ rows, status }) => {
+    const last = rows.at(-1)
+    return !lost(status) && last?.kind === 'text' && !!last.streaming
   })
   const asks = useLive(session, ({ rows }) => {
     const last = rows.at(-1)
     return saysWaits && last?.kind === 'tool' && last.state === 'waiting'
   })
+  const thinks = useIsAhead(session)
+  const card = useAhead(session, !carded)
+  useLayoutEffect(() => {
+    holds(card)
+    return () => holds(false)
+  }, [card, holds])
   // Then only the clock shows here.
-  const quiet = !stopping && (waits ? asks : repeated)
+  const quiet = !stopping && (waits ? asks : repeated || writes || (thinks && carded !== 'shut'))
   // Before the model starts (the setup script): the mark breathes, and a strip of dots runs under the words.
   const starts = useLive(session, ({ rows, status }) => !lost(status) && settingUp(rows.at(-1)))
-  // While it works: a 3D icon, the same one for the whole turn, and another for the next.
-  const turn = useLive(session, (s) => s.turn?.id)
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
   const line = (
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
       {/* The mark starts the line in the transcript's column, where the rows above start. */}
-      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5" /> : <LiveMark starts={starts && !stopping} seed={`${session} ${turn ?? ''}`} />}
+      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5" /> : <LiveMark session={session} starts={starts && !stopping} />}
       <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
         <LiveCall key={String(quiet)} call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
@@ -66,6 +78,13 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
       </span>
     </div>
   )
+  if (card)
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Ahead session={session} still={began} />
+        {line}
+      </div>
+    )
   if (!starts || quiet || waits || stopping) return line
   return (
     <div>
@@ -76,20 +95,9 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   )
 }
 
-/** The live mark's size: a little over the line's 14 px text, so the 3D icon's depth and the breathing layers read (GPUI's `LIVE_MARK`). */
-const LIVE = 18
-
-/** The mark at the head of the line, in the transcript's column. */
-function LiveMark({ starts, seed }: { starts: boolean; seed: string }) {
-  return <span className="flex shrink-0">{starts ? <BreathingMark size={LIVE} /> : <Solid solid={pickSolid(seed)} size={LIVE} />}</span>
-}
-
 const settingUp = (row?: Row) => row?.kind === 'tool' && row.state === 'running' && row.name === 'Setup'
 
 const cardSays = (row?: Row) => row?.kind === 'nexus' && row.card.type === 'seen' && row.card.now !== undefined
-
-/** The state in a word, when it is more than that the agent works: what it works on says that better. */
-const lost = (status: { label: string } | undefined) => (status?.label === 'Working' ? undefined : status?.label)
 
 /** A command that runs longer than this offers to go to the background, in ms: a quick one would only flash a button. */
 const SLOW = 5_000

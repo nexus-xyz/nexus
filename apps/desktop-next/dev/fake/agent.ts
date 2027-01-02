@@ -203,8 +203,11 @@ export class Agent {
       const file = 'src/import/rows.ts'
       const issues = ['The import stops at 4,000 rows', 'Write the notes for 2.4', 'Close the milestone'].map((title, n) => ({ id: `WEB-${214 + n}`, title }))
       steps.push(() => this.#tool(turn, 'mcp__linear__list_issues', { query: 'release 2.4' }, JSON.stringify({ issues }), 1_100))
+      steps.push(() => this.#wait(1_100))
       steps.push(() => this.#tool(turn, 'mcp__github__list_pull_requests', { query: 'milestone 2.4' }, '[1,2,3,4,5,6]', 1_300))
       steps.push(() => this.#tool(turn, 'mcp__sentry__search_issues', { query: 'import' }, 'Error: Connection timed out', 1_200, true))
+      // It thinks of what to do about it.
+      steps.push(() => this.#wait(1_300))
       steps.push(() => this.#tool(turn, 'Edit', { file_path: file, old_string: 'const rows = await readAll(file)\nreturn save(rows.slice(0, 4000))', new_string: 'for await (const part of readParts(file, 1000)) {\n  await save(part)\n  progress(part.length)\n}' }, 'The file was updated.', 700))
       steps.push(() => this.#tool(turn, 'Bash', { command: 'npm test -- import' }, `${ROWS}\n\n Tests  48 passed (48)`, 1_700))
       steps.push(() => this.#permission(turn, { channel: '#releases', text: 'The import is fixed for 2.4' }, [FOR_SESSION], 'mcp__claude_ai_Slack__slack_send_message', '{"ok":true}'))

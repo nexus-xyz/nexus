@@ -297,7 +297,7 @@ Over a limit? `DRAWS=1 npx tsx dev/draws.ts` lists what drew. Raise a limit only
 ## Decisions to reassess
 
 - **Our own route store, not a router.** Few views, and routes must work as links and after a reload.
-- **New words do not fade in.** With Streamdown's fade, a key took 170 ms while an answer streamed.
+- **New words do not fade in one by one.** With Streamdown's fade, a key took 170 ms while an answer streamed. A new block fades in as one, and a veil lies on the last words (`ui/prose.css`).
 - **Shiki in our own worker**, not `@streamdown/code`: that one works on the page's thread and gives up on a slow line.
 - **Pictures come from a built page**, not the dev server: thousands of small files took too long to load.
 - Not chosen in code yet: CodeMirror 6 for files and diffs, xterm for terminals.

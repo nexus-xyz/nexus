@@ -64,7 +64,7 @@ function Offered({ session }: { session: string }) {
 }
 
 /** One row of the transcript. A row that did not change is the same object, so it does not draw again. */
-export const RowView = memo(function RowView({ row, session, latest, live }: { row: Row; session: string; latest?: boolean; /** Its card is still being worked on. */ live?: boolean }) {
+export const RowView = memo(function RowView({ row, session, latest, live }: { row: Row; session: string; latest?: boolean; /** The agent is at it still. */ live?: boolean }) {
   switch (row.kind) {
     case 'user':
       return <UserMessage row={row} session={session} />
@@ -82,7 +82,7 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
         </div>
       )
     case 'thinking':
-      return <Thinking id={row.key} text={row.text} ms={row.ms} now={live && row.streaming} />
+      return <Thinking id={row.key} text={row.text} ms={row.ms} now={live} />
     case 'tool':
       if (row.name === STEP) return <Step row={row} />
       if (startedOf(row))
@@ -330,7 +330,7 @@ function Thinking({ id, text, ms, now }: { id: string; text: string; ms?: number
   }
   return (
     <div>
-      <CardRow picture={<CallPicture of="thought" />} open={open} onPress={() => setOpen(!open)}>
+      <CardRow picture={<CallPicture of="thought" />} open={open} onPress={() => setOpen(!open)} run={now ? 'running' : undefined}>
         <Swap of={!!now} soft>
           <span className={now ? 'shimmer' : undefined}>{now ? 'Thinking' : thoughtLabel(ms)}</span>
         </Swap>
