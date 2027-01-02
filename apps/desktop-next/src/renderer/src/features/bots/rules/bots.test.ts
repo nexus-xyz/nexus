@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readBot, readRun } from '@shared/rest/bots/calls'
-import { canChange, deleteText, groupOf, listed, loudest, menuOf, newName, refusalLine, resumeBlocked, statusOf } from './bots'
+import { canChange, deleteText, groupOf, listed, loudest, menuOf, newName, refusalLine, resumeBlocked, rowStatus, statusOf } from './bots'
 
 const NOW = Date.parse('2026-12-24T10:00:00Z')
 const bot = (over: object = {}) => readBot({ id: 'b', name: 'Fix CI', kind: 'custom', ownerKind: 'person', ...over })!
@@ -38,6 +38,11 @@ describe('how a bot is', () => {
     expect(statusOf(bot(), [run('done'), run('failed')], NOW)).toBe('idle')
     expect(statusOf(bot(), [run('failed')], NOW)).toBe('failed')
     expect(statusOf(paused('owner'), [run('running')], NOW)).toBe('paused')
+  })
+  it('shows what the host watches until the row reads its own runs, and a pause before either', () => {
+    expect(rowStatus(bot(), undefined, 'you', NOW)).toBe('you')
+    expect(rowStatus(bot(), [run('done')], 'you', NOW)).toBe('idle')
+    expect(rowStatus(paused('owner'), undefined, 'you', NOW)).toBe('paused')
   })
   it('shows on a folded group what asks the most', () => {
     expect(loudest(['running', 'failed', 'you'])).toBe('you')

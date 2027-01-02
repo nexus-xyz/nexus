@@ -1,7 +1,9 @@
 import { app, Menu, nativeImage, nativeTheme, Tray, type MenuItemConstructorOptions } from 'electron'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { type BotsNews, botsWaiting } from '@shared/botNews'
 import type { SessionNews } from '@shared/news'
+import { botNews, onBots } from './botNews'
 import light from './assets/tray.png?asset'
 import small from './assets/trayTemplate.png?asset'
 import large from './assets/trayTemplate@2x.png?asset'
@@ -48,9 +50,11 @@ const cut = (text: string) => ([...text].length > 48 ? `${[...text].slice(0, 47)
 const label = (text: string) => cut(text.replace(/\s+/g, ' ')).replace(/&/g, '&&')
 
 /** The menu's rows. */
-export function trayRows(state: { signedIn: boolean; sessions: readonly SessionNews[]; shortcut: string | null; updateReady: boolean }, act: TrayActions): MenuItemConstructorOptions[] {
+export function trayRows(state: { signedIn: boolean; sessions: readonly SessionNews[]; bots?: BotsNews; shortcut: string | null; updateReady: boolean }, act: TrayActions): MenuItemConstructorOptions[] {
   const recent = state.sessions.filter(({ child, archived }) => !child && !archived).sort((a, b) => b.actedAt - a.actedAt).slice(0, 5)
   const waiting = recent.filter((one) => one.waiting > 0).length
+  // Only the bots that wait: the others are in the app.
+  const bots = state.bots ? botsWaiting(state.bots).slice(0, 5) : []
   return [
     { label: 'Ask Nexus', accelerator: state.shortcut ?? undefined, registerAccelerator: false, click: act.panel },
     state.signedIn ? { label: 'New Session', click: () => act.command('session.new') } : { label: 'Sign In…', click: act.open },
@@ -62,6 +66,14 @@ export function trayRows(state: { signedIn: boolean; sessions: readonly SessionN
             enabled: recent.length > 0,
             submenu: recent.map((one) => ({ label: `${label(one.title)}${one.waiting > 0 ? '  ·  Needs input' : one.busy ? '  ·  Working' : ''}`, click: () => act.path(`/session/${encodeURIComponent(one.id)}`) })),
           },
+          ...(bots.length > 0
+            ? [
+                {
+                  label: `Bots (${bots.length} ${bots.length === 1 ? 'needs' : 'need'} input)`,
+                  submenu: bots.map((one) => ({ label: `${label(one.name)}  ·  Needs input`, click: () => act.path(`/bot/${encodeURIComponent(one.id)}`) })),
+                },
+              ]
+            : []),
         ]
       : []),
     { type: 'separator' },
@@ -96,7 +108,7 @@ export async function startTray(act: TrayActions, updateReady: () => boolean) {
   tray.setToolTip('Nexus')
   let shown = ''
   refresh = () => {
-    const state = { signedIn: person() !== null, sessions: sessions(), shortcut: prefs().shortcut, updateReady: updateReady() }
+    const state = { signedIn: person() !== null, sessions: sessions(), bots: botNews(), shortcut: prefs().shortcut, updateReady: updateReady() }
     const rows = trayRows(state, act)
     // An open menu closes when it is set again: only when its words change.
     const words = JSON.stringify(rows)
@@ -114,6 +126,7 @@ export async function startTray(act: TrayActions, updateReady: () => boolean) {
   }
   refresh()
   onNews(refresh)
+  onBots(refresh)
   onPrefs(refresh)
   nativeTheme.on('updated', () => tray?.setImage(icon()))
 }

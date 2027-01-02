@@ -18,7 +18,7 @@ export const USUAL: DesktopPrefs = {
   keepAwakeRemote: false,
   keepAgents: false,
   openServers: false,
-  notify: { sessions: true, servers: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] },
+  notify: { sessions: true, servers: true, bots: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] },
   updates: { automatic: true, channel: 'stable' },
   onboarding: null,
   panel: null,
@@ -50,6 +50,7 @@ export function readPrefs(value: unknown, usual: DesktopPrefs = USUAL): DesktopP
     notify: {
       sessions: flag(notify.sessions, usual.notify.sessions),
       servers: flag(notify.servers, usual.notify.servers),
+      bots: flag(notify.bots, usual.notify.bots),
       needsYou: flag(notify.needsYou, usual.notify.needsYou),
       finished: flag(notify.finished, usual.notify.finished),
       failed: flag(notify.failed, usual.notify.failed),

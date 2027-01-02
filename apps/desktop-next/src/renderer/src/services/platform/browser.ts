@@ -252,6 +252,11 @@ export function browserPlatform(): Platform {
     'app.takeResumable': () => null,
     'app.takeEarlierLook': () => null,
     'app.serverNotice': () => null,
+    // Only the desktop app's host watches the bots. Here the page reads each one itself (features/bots), and the made-up page does as the host.
+    'host.bots': () => {
+      if (FAKE) requestIdleCallback(() => void import('./botsSample').then((m) => m.botsSample(gateway, (news) => emit('host.bots', news))))
+      return null
+    },
     // Connecting one is ./plansPage.ts, and only the dev page does as if.
     'plans.state': () => plansNow(),
     'plans.readAgain': async () => {

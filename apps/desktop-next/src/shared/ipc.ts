@@ -1,6 +1,7 @@
 // The wire between a window (renderer) and the host utility process. Each window gets its own MessagePort pair,
 // created by main and handed to both ends, so streaming text never passes through the main process.
 
+import type { BotsNews } from './botNews'
 import type { ErrorSeen } from './errorReport'
 import type { HostEventName, HostEvents, HostMethod } from './contract'
 import type { CoreServerName } from './core'
@@ -57,6 +58,8 @@ export interface FilmPlace {
 export type HostToMain =
   | { kind: 'open-external'; url: string }
   | { kind: 'news'; news: News }
+  /** The person's bots (src/shared/botWatch.ts). Said when something of them changed. */
+  | { kind: 'bots'; news: BotsNews }
   /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. */
   | { kind: 'account'; scope: string | null; fresh: boolean }
   | { kind: 'agents-stopped' }

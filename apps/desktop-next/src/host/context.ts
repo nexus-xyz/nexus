@@ -1,3 +1,4 @@
+import type { BotsNews } from '@shared/botNews'
 import type { AuthState, CloudOff } from '@shared/contract'
 import type { Auth } from './auth'
 import type { Documents } from './code/documents'
@@ -29,4 +30,6 @@ export interface HostContext {
   cloudLooked(looks: boolean): void
   /** The person looks at a session of this computer. */
   sessionOpened(session: string): void
+  /** The person's bots as the host watches them (src/shared/botWatch.ts). */
+  botNews(): BotsNews
 }

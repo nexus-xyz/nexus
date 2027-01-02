@@ -23,6 +23,7 @@ vi.mock('@/services/platform', () => ({ call: async (m: string) => (m === 'host.
 vi.mock('./settings', () => ({ applySettings() {}, foldSidebar() {} }))
 vi.mock('./glass', () => ({ applyGlass() {} }))
 vi.mock('./desktop', () => ({ startDesktop() {} }))
+vi.mock('./botAttention', () => ({ startBotAttention() {} }))
 vi.mock('./web', () => ({ startWeb() {} }))
 vi.mock('./navigation', () => ({ startNavigation() {}, useNavigation: { getState: () => ({ route: {} }), subscribe() {} } }))
 vi.mock('./sessions/arrangement', () => ({ markSeen() {}, startArrangement() {} }))

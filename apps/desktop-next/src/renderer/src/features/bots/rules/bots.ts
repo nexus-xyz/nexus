@@ -1,12 +1,12 @@
 import type { Bot, PauseReason, Run, RunStatus } from '@shared/rest/bots'
+import { type BotStatus, statusOf } from '@shared/botStatus'
 
 // Which bots show, how each one is, and what a person may do with it. A port of bots_rows.rs and bots_menu.rs.
 
 /** The rows before "All bots" takes the rest. */
 export const SIDEBAR_ROWS = 6
 export const NAME_MAX = 40
-/** The longest that a start usually takes. */
-export const SLOW_START_MS = 2 * 60_000
+export { SLOW_START_MS } from '@shared/botStatus'
 
 const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 /** The person's own bots, then the company's, each by name. Their Nexus is not one of them: it has a row and a page of its own. */
@@ -25,20 +25,12 @@ export function groupOf(bots: readonly Bot[] | undefined, all: boolean, nexus: b
   return { shown, more, fresh, rows: Number(nexus) + shown.length + Number(fresh) + Number(more > 0) }
 }
 
-export type BotStatus = 'idle' | 'running' | 'you' | 'failed' | 'paused'
-
-export const overdue = (run: Run, now: number) => run.status === 'queued' && run.queuedAt !== undefined && now - run.queuedAt >= SLOW_START_MS
-
-/** A pause wins over any run. A queued run that nothing starts for a while is not work under way. `runs`: the newest first. */
-export function statusOf(bot: Bot, runs: readonly Run[] | undefined, now: number): BotStatus {
-  if (bot.paused) return 'paused'
-  if (runs?.some(({ status }) => status === 'running')) return 'running'
-  const newest = runs?.[0]
-  if (!newest || overdue(newest, now)) return 'idle'
-  if (newest.status === 'queued') return 'running'
-  return newest.status === 'needs_decision' ? 'you' : newest.status === 'failed' ? 'failed' : 'idle'
-}
+export { type BotStatus, overdue, statusOf } from '@shared/botStatus'
 export const STATUS_WORDS: Record<BotStatus, string> = { idle: '', running: 'working', you: 'needs input', failed: 'failed', paused: 'paused' }
+
+/** A row's state: from its own runs once they are read, else as the desktop app's host watches it. */
+export const rowStatus = (bot: Bot, runs: readonly Run[] | undefined, watched: BotStatus | undefined, now: number): BotStatus =>
+  runs ? statusOf(bot, runs, now) : bot.paused ? 'paused' : (watched ?? 'idle')
 
 /** The state that a folded group shows: the one that asks the most. */
 export const loudest = (all: readonly BotStatus[]): BotStatus => (['you', 'failed', 'running'] as const).find((status) => all.includes(status)) ?? 'idle'

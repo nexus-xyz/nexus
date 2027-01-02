@@ -2,6 +2,7 @@ import { Bell, BellOff } from 'lucide-react'
 import { useState } from 'react'
 import { Row, Section } from '@/features/settings'
 import { useTick } from '@/lib/useTick'
+import { useBotAttention } from '@/models/botAttention'
 import { setPrefs, useDesktop } from '@/models/desktop'
 import { failed } from '@/models/notices'
 import { knownSession } from '@/models/sessions'
@@ -78,9 +79,10 @@ export function Pause() {
   )
 }
 
-/** What this computer tells about sessions. It is kept here, not in the account. */
+/** What this computer tells about sessions and bots. It is kept here, not in the account. */
 export function YourWork() {
   const prefs = useDesktop((s) => s.state?.prefs.notify)
+  const bots = useBotAttention((s) => s.news?.bots)
   if (!prefs) return null
   const set = (notify: Partial<typeof prefs>) => void setPrefs({ notify })
   return (
@@ -104,11 +106,14 @@ export function YourWork() {
             </Row>
           </>
         )}
+        <Row label="Bot notifications" hint="When a bot needs your input or its run fails.">
+          <Switch label="Bot notifications" checked={prefs.bots} onCheckedChange={(bots) => set({ bots })} />
+        </Row>
       </Section>
       {prefs.muted.length > 0 && (
-        <Section title="Muted sessions" anchor="muted" foot="You're still notified when a muted session needs your input.">
+        <Section title="Muted" anchor="muted" foot="You're still notified when a muted session or bot needs your input.">
           {prefs.muted.map((session) => (
-            <Row key={session} label={knownSession(session)?.row.title || "A session that isn't in your list"}>
+            <Row key={session} label={knownSession(session)?.row.title || bots?.find(({ id }) => id === session)?.name || "A session or bot that isn't in your list"}>
               <Button size="sm" onClick={() => set({ muted: prefs.muted.filter((id) => id !== session) })}>
                 Unmute
               </Button>
