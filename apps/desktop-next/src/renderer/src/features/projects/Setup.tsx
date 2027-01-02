@@ -8,15 +8,19 @@ import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { age } from '@/lib/format'
 import { Badge, Button, Textarea } from '@/ui'
+import { Head } from './Head'
 import { DEFAULT_SCRIPT, setupPrompt, setupWords, who } from './words'
 
 export function Setup({ project }: { project: GatewayProject }) {
   // Gateway says only how a check ended, so a running one is asked for again.
   const setup = useQuery({ queryKey: ['project-setup', project.id], queryFn: () => call('projects.setup', { project: project.id }), retry: false, refetchInterval: ({ state }) => (state.data?.status === 'verifying' ? 3_000 : false) })
   return (
-    <Loaded query={setup} what="the setup">
-      {(data) => <Known project={project} setup={data} />}
-    </Loaded>
+    <>
+      <Head title="Setup" hint="A cloud machine clones the repositories, runs this script with the project's secrets, then starts the agent. Sessions on a computer don't run it." />
+      <Loaded query={setup} what="the setup">
+        {(data) => <Known project={project} setup={data} />}
+      </Loaded>
+    </>
   )
 }
 
@@ -69,7 +73,6 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
       </Section>
       <Section
         title="Setup script"
-        hint="A cloud machine clones the repositories, runs this, then starts the agent. It gets the project's secrets. Sessions on a computer don't run it."
         action={
           script === undefined && (
             <>
