@@ -98,16 +98,16 @@ let watching = false
 function watchGone() {
   if (watching) return
   watching = true
-  useLists.subscribe(({ sessions, beside }, was) => {
-    for (const [now, before] of [[sessions, was?.sessions], [beside, was?.beside]] as const) {
+  useLists.subscribe(({ sessions, beside, apart }, was) => {
+    for (const [now, before] of [[sessions, was?.sessions], [beside, was?.beside], [apart, was?.apart]] as const) {
       if (now === before || !(before instanceof Map)) continue
       for (const id of before.keys()) {
-        if (sessions.has(id) || beside?.has(id)) continue
+        if (sessions.has(id) || beside?.has(id) || apart?.has(id)) continue
         gone.add(id)
         tails.delete(id)
       }
     }
-    for (const id of gone) if (sessions?.has?.(id) || beside?.has(id)) gone.delete(id)
+    for (const id of gone) if (sessions?.has?.(id) || beside?.has(id) || apart?.has(id)) gone.delete(id)
   })
 }
 function keepTail(session: string, server: CoreServerName, events: readonly StoredEvent[]) {

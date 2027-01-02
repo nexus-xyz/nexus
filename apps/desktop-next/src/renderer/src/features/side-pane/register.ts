@@ -1,7 +1,7 @@
 import { MORE } from '@/features/menus'
 import { PanelRight, Unplug } from 'lucide-react'
-import { navigate, useNavigation } from '@/models/navigation'
-import { ideShown } from '@/models/ide'
+import { navigate } from '@/models/navigation'
+import { ideShown, paneSessionNow } from '@/models/ide'
 import { CLOSABLE, closePane, closeTab, openTool, setMaximized, toolShown, usePane } from '@/models/pane'
 import { useWebs } from '@/models/web'
 import { closeFile, filesView } from '@/models/workbench/files'
@@ -9,13 +9,14 @@ import { togglePaneToNews } from '@/models/workbench/follow'
 import { call } from '@/services/platform'
 import { showConnection } from './details'
 import { commands, defineCommand, defineMenuItem, defineSlot, tools } from '@/models/registry'
-import { knownSession, sessionOf } from '@/models/sessions'
+import { knownSession } from '@/models/sessions'
 import { toolsOf } from './entries'
 import { PaneButton } from './PaneButton'
 
-const session = () => sessionOf(useNavigation.getState().route)
+const session = paneSessionNow
 
 defineSlot({ slot: 'session.header', id: 'pane', order: 900, component: PaneButton })
+defineSlot({ slot: 'bot.header', id: 'pane.bot', order: 900, component: PaneButton })
 defineCommand({
   id: 'pane.toggle',
   label: 'Toggle the side pane',

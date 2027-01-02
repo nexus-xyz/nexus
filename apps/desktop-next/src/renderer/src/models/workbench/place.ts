@@ -12,6 +12,19 @@ export const isProjectPlace = (place: string) => place.startsWith(MARK)
 export const CUT = 'cut'
 export const projectOfPlace = (place: string) => place.slice(MARK.length)
 
+/** The session of the bot whose page is open: the side pane and the terminals look into it. `bot` says whose it is, so a
+ *  page that goes does not leave its session to the next one. */
+export const useBotPlace = scopedStore<{ bot?: string; session?: string }>(() => ({}))
+/** A bot's page says which of its sessions its tools look into. Undefined: none that this app can reach. */
+export function useSaysBotSession(bot: string, session: string | undefined) {
+  useEffect(() => {
+    useBotPlace.setState({ bot, session })
+    return () => useBotPlace.setState((now) => (now.bot === bot ? { bot: undefined, session: undefined } : now))
+  }, [bot, session])
+}
+/** The session that the open bot's page looks into. */
+export const botPlaceOf = (bot: string | undefined, { bot: says, session }: { bot?: string; session?: string }) => (bot !== undefined && says === bot ? session : undefined)
+
 /** The project of this computer that New session starts in, while that page is open. */
 export const useHomeProject = scopedStore<{ project?: Project }>(() => ({}))
 /** New session says which project it starts in. Only a folder of this computer can be looked into. */

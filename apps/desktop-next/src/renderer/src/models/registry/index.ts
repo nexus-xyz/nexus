@@ -182,6 +182,8 @@ export const defineMenuItem =<Name extends keyof Menus>(entry: MenuEntry<Name>) 
 export interface Slots {
   /** The right side of the title bar while a session is open. */
   'session.header': { session: string }
+  /** The right side of a bot's title bar, for the session its tools look into: the terminals and the side pane. */
+  'bot.header': { session: string }
   /** Between the transcript and the composer: cards that need an answer, notices, the queue. */
   'session.tray': { session: string }
   /** The right end of the message box, left of Stop and Send: 28 px buttons, such as the microphone. `session` is absent on the home screen. */

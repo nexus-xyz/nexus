@@ -4,6 +4,7 @@ import type { Bot } from '@shared/rest/bots'
 import { navigate, replaceRoute } from '@/models/navigation'
 import { useNexusThere } from '@/models/nexusState'
 import { useAccess } from '@/models/access'
+import { Slot } from '@/models/registry/Slot'
 import { cn } from '@/lib/cn'
 import { Button, EmptyState, Icon, IconButton, Loaded, Menu, MenuContent, MenuTrigger, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip, ViewBar } from '@/ui'
 import { pauseBot, useActing, useAdmin, useBot, useRenamingBot } from '../api'
@@ -15,6 +16,7 @@ import { Chat } from './Chat'
 import { HistoryTab } from './HistoryTab'
 import { Overview } from './Overview'
 import { RunButton } from './RunButton'
+import { useBotWorkbench } from './workbench'
 
 const TABS = { chat: ['Chat', Chat], overview: ['Overview', Overview], history: ['History', HistoryTab] } as const
 type Tab = keyof typeof TABS
@@ -57,6 +59,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
   const renaming = useRenamingBot((s) => s.bot === bot.id)
   const acting = useActing((s) => !!s[bot.id])
   const blocked = bot.paused ? resumeBlocked(bot.pausedReason) : undefined
+  const session = useBotWorkbench(bot)
   const pause = (
     <Button size="sm" variant="ghost" className="@max-[560px]:size-7 @max-[560px]:px-0" icon={bot.paused ? Play : Pause} disabled={acting || !!blocked} onClick={() => void pauseBot(bot, !bot.paused)}>
       <span className="@max-[560px]:sr-only">{bot.paused ? 'Resume' : 'Pause'}</span>
@@ -106,6 +109,8 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
               </MenuContent>
             </Menu>
           )}
+          {/* The terminals and the side pane of the session it works in, as on a session's page. */}
+          {session && <Slot name="bot.header" session={session} />}
         </div>
       </ViewBar>
       {/* A phone's bar has no room for the tabs and the bot's buttons: the tabs stand under it. */}

@@ -1,9 +1,9 @@
 import { ExternalLink } from 'lucide-react'
-import { defineRoute, useNavigation } from '@/models/navigation'
+import { defineRoute } from '@/models/navigation'
 import { failed } from '@/models/notices'
 import { closePane, toolShown } from '@/models/pane'
 import { defineCommand, part } from '@/models/registry'
-import { sessionOf } from '@/models/sessions'
+import { paneSessionNow } from '@/models/ide'
 import { detach, DETACHABLE } from '@/models/workbench/detach'
 import { call, platform } from '@/services/platform'
 
@@ -17,7 +17,7 @@ defineRoute({ id: 'tool-window', path: '/window/:session/:tool', title: 'Tool', 
 
 /** The open session and its side pane's tool, when that tool can have a window of its own. */
 function movable() {
-  const session = sessionOf(useNavigation.getState().route)
+  const session = paneSessionNow()
   const tool = session && toolShown(session)
   return session && tool && platform().has.newWindow && (tool === 'browser' || DETACHABLE.has(tool)) ? { session, tool } : undefined
 }

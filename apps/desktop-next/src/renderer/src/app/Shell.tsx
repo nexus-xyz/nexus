@@ -4,7 +4,7 @@ import { OfflineStrip, SafetyCards } from '@/features/safety'
 import { SidePane } from '@/features/side-pane'
 import { Sidebar, SidebarRail } from '@/features/sidebar'
 import { TerminalPanel } from '@/features/terminal'
-import { sessionWidth, useIdeRoom, useIdeSizes, useIsIde, usePlace } from '@/models/ide'
+import { botOf, sessionWidth, useIdeRoom, useIdeSizes, useIsIde, usePaneSession, usePlace } from '@/models/ide'
 import { hasOwnBack, useNavigation, useRoute } from '@/models/navigation'
 import { LAID_OVER, closePane, useMaximized, useOpenTool, usePane } from '@/models/pane'
 import { idle } from '@/models/registry'
@@ -55,7 +55,9 @@ export function Shell() {
   // In the IDE the editor takes the page and the session is a column beside it. The files are where the sidebar was.
   const at = usePlace()
   const known = useSessionRow(at) !== undefined || (at !== undefined && isProjectPlace(at))
-  const ide = useIsIde(at) && known
+  // A bot's page keeps its own layout: the editor is a session's.
+  const onBot = useNavigation((s) => botOf(s.route) !== undefined)
+  const ide = useIsIde(at) && known && !onBot
   const sizes = useIdeSizes()
   const room = useIdeRoom()
   // The terminals under the page: at their largest they are all there is of it.
@@ -71,7 +73,9 @@ export function Shell() {
   const docked = sidebar && !over
   const drawn = useSidebarDrawn(sidebar)
   const width = useSettings((s) => s.sidebarWidth)
-  const session = useOpenSession()
+  // The pane stands beside a session, and beside a bot's page with the session that it looks into.
+  const open = useOpenSession()
+  const session = usePaneSession()
   const tool = useOpenTool(session)
   // The pane can take the main view's place too.
   const max = useMaximized(session) && !!tool && !phone
@@ -235,7 +239,7 @@ export function Shell() {
               className={cn('flex min-w-0 flex-col [anchor-name:--page]', ide ? cn('shrink-0 border-l border-border', (phone || !sizes.session) && 'hidden!') : cn('flex-1', session && tool && !drawer && 'min-w-100!', max && 'hidden!'))}
               style={{ width: ide ? sessionWidth(room, sizes.width, sizes.files) : undefined, '--bar-slide': docked ? undefined : 'var(--panel-out)', '--bar-lead': docked || ide ? '0px' : lead, '--bar-trail': ide || (session && tool && !drawer) ? '0px' : trail } as CSSProperties}
             >
-              {!session && <OfflineStrip />}
+              {!open && <OfflineStrip />}
               <Views />
             </main>
             {!ide && beside}
