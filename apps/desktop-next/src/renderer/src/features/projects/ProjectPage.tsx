@@ -17,9 +17,9 @@ import { Secrets } from './Secrets'
 import { SectionNav, SectionPick } from './SectionNav'
 import { sectionOf } from './sections'
 import { Setup } from './Setup'
-import { Trust } from './Trust'
+import { TrustPage } from './TrustPage'
 
-const VIEWS: Record<string, ComponentType<{ project: GatewayProject }>> = { general: General, repositories: Repositories, members: Members, setup: Setup, secrets: Secrets, instructions: Instructions, memory: Memory, trust: Trust, here: Here }
+const VIEWS: Record<string, ComponentType<{ project: GatewayProject }>> = { general: General, repositories: Repositories, members: Members, setup: Setup, secrets: Secrets, instructions: Instructions, memory: Memory, trust: TrustPage, here: Here }
 
 /** A project that Gateway keeps: what its sessions share, and who is in it. One page for each, in a list beside it. */
 export function ProjectPage({ project: id, tab }: { project: string; tab?: string }) {
