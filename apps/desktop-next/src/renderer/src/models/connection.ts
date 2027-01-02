@@ -1,5 +1,6 @@
 import type { CloudOff, LocalView } from '@shared/contract'
 import { reconnectCore } from '@/services/core'
+import { forget, onOtherWindow, readJson, writeJson } from '@/services/persist'
 import { call, platform } from '@/services/platform'
 import { notify } from './notices'
 import { deviceStore, resetScope } from './scope'
@@ -10,6 +11,11 @@ export const useConnection = deviceStore<LocalView>(() => ({ state: 'starting', 
 export function setLocal(local: LocalView) {
   const { state: was, signInLeft, stillRunning } = useConnection.getState()
   useConnection.setState(local, true)
+  // Only a ready engine with no update says that it came. While the connection is down, nothing is known of it.
+  if (local.state === 'ready' && !local.update && useUpdateDismissed.getState()) {
+    forget(DISMISSED)
+    useUpdateDismissed.setState(false, true)
+  }
   if (local.state === 'not-allowed') withoutComputer()
   if (local.signInLeft && !signInLeft) notify("You're signed out, but a saved sign-in is still on this computer", { tone: 'error', stays: true, description: "Nexus couldn't remove it. It tries again each time you open Nexus." })
   const still = local.stillRunning
@@ -38,6 +44,17 @@ export const cloudIsOff = () => useCloudOff.getState().off || useCloudOff.getSta
 export const retryLocal = () => call('local.retry')
 /** The person's press while an update waits: what works is stopped, and the new version starts. */
 export const updateNow = () => call('local.updateNow')
+
+const DISMISSED = 'update-dismissed'
+const readDismissed = () => readJson<unknown>(DISMISSED, false) === true
+/** The person dismissed the line about the update that waits: in every view and window, until that update came. */
+export const useUpdateDismissed = deviceStore<boolean>(readDismissed)
+onOtherWindow((key) => key === DISMISSED && useUpdateDismissed.setState(readDismissed(), true))
+export function dismissUpdate() {
+  writeJson(DISMISSED, true)
+  useUpdateDismissed.setState(true, true)
+}
+
 export const useLocalReady = () => useConnection((s) => s.state === 'ready')
 
 /** "Take over": the person was asked to quit the other app, and this waits for it. */
