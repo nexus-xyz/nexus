@@ -271,7 +271,7 @@ function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: strin
             <div className="h-px flex-1 bg-border" />
           </div>
           {data!.replies.map((reply) => (
-            <Message key={reply.id} message={reply} info={info} wanted={reply.id === wanted} answer={cards.has(reply.id)} />
+            <Message key={reply.id} message={reply} info={info} wanted={reply.id === wanted} answer={cards.has(reply.id)} thinking={session?.working.includes(reply.id)} />
           ))}
         </Log>
       )}
