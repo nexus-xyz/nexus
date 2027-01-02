@@ -53,6 +53,12 @@ export interface CloudMachine {
   retry?: boolean
   /** Why it failed, for the app, and the step of its start where it did. Only from the watch. */
   failure?: { code?: string; step?: string }
+  /** What became of its session: `live`, `archived`, `deleted` or `none`. Undefined: this Gateway does not say. */
+  sessionState?: string
+  /** When its session was archived. */
+  sessionArchivedAt?: number
+  /** Until when Gateway keeps the disk of a sleeping machine. */
+  restorableUntil?: number
 }
 
 /** A size that machines come in. */
@@ -104,6 +110,8 @@ declare module './api' {
     'cloud.machines': { params: void; result: CloudMachine[] | null }
     'cloud.wake': { params: { machine: string }; result: void }
     'cloud.sleep': { params: { machine: string }; result: void }
+    /** The machine and its disk, for good. One that Gateway no longer has counts as deleted. */
+    'cloud.delete': { params: { machine: string }; result: void }
   }
 }
 
@@ -156,6 +164,9 @@ export const readMachines = (answer: unknown): CloudMachine[] =>
           sleepingSince: time(m.sleepingSince),
           queuedUntil: time(m.queuedUntil),
           nextRunAt: time(m.nextRunAt),
+          sessionState: str(m.sessionState) || undefined,
+          sessionArchivedAt: time(m.sessionArchivedAt),
+          restorableUntil: time(m.restorableUntil),
         }
       : [],
   )
@@ -199,6 +210,7 @@ export default defineRest<'cloud'>({
   'cloud.machines': (_p, rest) => unless([403, 404, 405, 503], rest.get(MACHINES).then(readMachines)),
   'cloud.wake': ({ machine }, rest) => wake(() => rest.post(`${MACHINES}/${seg(machine)}/wake`, {})),
   'cloud.sleep': async ({ machine }, rest) => void (await rest.post(`${MACHINES}/${seg(machine)}/sleep`, {})),
+  'cloud.delete': async ({ machine }, rest) => void (await unless([404], rest.delete(`${MACHINES}/${seg(machine)}`))),
   'cloud.link': async ({ machine, port }, rest) => ({ url: str(obj(await rest.post(`${MACHINES}/${seg(machine)}/links`, port === undefined ? { kind: 'desktop' } : { kind: 'port', port })).url) }),
   'cloud.files': ({ session }, rest) =>
     unless(

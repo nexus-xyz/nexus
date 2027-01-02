@@ -869,7 +869,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         "apps" => return apps::apps_command(&rest, &cmd),
         // Notifications: your inbox, as Nexus UI's notifications page shows it.
         "notifications" => return notifications::notifications_command(&rest, &cmd),
-        // Cloud machines: yours, read and put to sleep, as Nexus for desktop does.
+        // Cloud machines: yours, read, put to sleep, woken and deleted, by id or in bulk.
         "machines" => return machines::machines_command(&rest, &cmd),
         // Triage: an agent diagnoses a defect on this computer; the approved report goes to the Nexus team.
         #[cfg(feature = "staff")]

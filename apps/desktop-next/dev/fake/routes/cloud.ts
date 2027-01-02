@@ -31,7 +31,7 @@ function change(own: Values, body: Values) {
 const BORN = Date.now()
 const ago = (minutes: number) => new Date(START + Date.now() - BORN - minutes * 60_000).toISOString()
 const some = (): Record<string, Partial<Machine>> => ({
-  cs_docs: { state: 'sleeping', stopReason: 'idle', sleepingSince: ago(35), nextRunAt: ago(-600) },
+  cs_docs: { state: 'sleeping', stopReason: 'idle', sleepingSince: ago(35), nextRunAt: ago(-600), restorableUntil: ago(-7 * 24 * 60) },
   cs_deploy: { state: 'ready', hostOnline: true, sleepAt: ago(-8) },
 })
 /** The machines of the sessions in the cloud, and one that a session of another device made. */
@@ -40,9 +40,9 @@ export const machines = (world: World) =>
     const own = (world.cloud?.sessions ?? []).flatMap((session) => {
       const row = (session as unknown as { row?: { id: string; title: string } }).row ?? (session as unknown as { id: string; title: string })
       const how = some()[row.id]
-      return how ? [{ id: `cm_${row.id}`, name: 'Cloud', sessionId: row.id, title: row.title, state: 'ready', ...how }] : []
+      return how ? [{ id: `cm_${row.id}`, name: 'Cloud', sessionId: row.id, title: row.title, state: 'ready', sessionState: 'live', sessionArchivedAt: null, restorableUntil: null, ...how }] : []
     })
-    return own.length ? [...own, { id: 'cm_other', name: 'Cloud', title: 'Check the release notes', state: 'ready', hostOnline: true }] : []
+    return own.length ? [...own, { id: 'cm_other', name: 'Cloud', title: 'Check the release notes', state: 'ready', hostOnline: true, sessionState: 'live', sessionArchivedAt: null, restorableUntil: null }] : []
   })
 const machine = (world: World, id: string) => {
   const found = machines(world).find((one) => one.id === id)
@@ -95,6 +95,11 @@ export default {
     const one = machine(world, params.id!)
     if (one.state !== 'ready') throw new Refused(409, 'machine_not_ready', 'The machine is not awake.')
     return Object.assign(one, { state: 'sleeping', hostOnline: false, sleepAt: undefined, sleepingSince: ago(0) })
+  },
+  'DELETE /v1/cloud/machines/:id': ({ world, params }) => {
+    const all = machines(world)
+    all.splice(all.indexOf(machine(world, params.id!)), 1)
+    return {}
   },
   'POST /v1/cloud/machines/:id/links': ({ world, params, body }) => {
     const one = machine(world, params.id!)
