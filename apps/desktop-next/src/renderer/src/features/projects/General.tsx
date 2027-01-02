@@ -5,10 +5,11 @@ import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { readCloudProjects } from '@/models/sessions'
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
 import { Head } from './Head'
 import { Ready } from './Ready'
 import { StackedField } from './Saved'
+import { TrustTile } from './TrustTile'
 
 /** The first page of a project: its name and description, how ready it is for new sessions, and how to delete it. */
 export function General({ project }: { project: GatewayProject }) {
@@ -46,7 +47,7 @@ export function General({ project }: { project: GatewayProject }) {
           />
         )}
       </Section>
-      <Ready project={project} />
+      <Ready project={project}>{platform().has.localEngine && <TrustTile project={id} />}</Ready>
       {admin && (
         <Section title="Danger zone">
           <DangerRow

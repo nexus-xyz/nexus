@@ -36,9 +36,9 @@ export function Ready({ project, children }: { project: GatewayProject; children
   const text = instructions.data?.text.trim()
   const failed = "Couldn't load"
   return (
-    <section aria-label="Ready for new sessions" className="mt-8 mb-5">
+    <section aria-label="Ready for new sessions" className="@container mt-8 mb-5">
       <CardTitle className="mb-2.5">Ready for new sessions</CardTitle>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-3">
+      <div className="grid grid-cols-1 gap-3 @md:grid-cols-2">
         <Tile
           name="Setup"
           tone={words ? setupTone[words.tone] : 'quiet'}

@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { readLinked, readProject, readSetup } from '@shared/rest/projects/calls'
-import { addPlan, canJoin, namedIn, copiesOf, runSteps, secretNameOf, secretNameOk, setupPrompt, setupWords, type Step, stepsOf, recentFirst, suggestedName } from './words'
+import { addPlan, canJoin, namedIn, notesOf, copiesOf, runSteps, secretNameOf, secretNameOk, setupPrompt, setupWords, type Step, stepsOf, recentFirst, suggestedName } from './words'
 
 test("a repository's key comes from GitHub's id, wherever the answer has it", () => {
   const read = readLinked({ repositories: [{ id: '77:9002', fullName: 'acme/web' }, { githubId: 5, fullName: 'acme/api' }, { id: 'odd', fullName: 'acme/none' }] })
@@ -116,4 +116,14 @@ test('a setup script names a secret only as a whole variable', () => {
   expect(namedIn('echo ${SENTRY_DSN} > .env', 'SENTRY_DSN')).toBe(true)
   expect(namedIn('echo $NPM_TOKEN_OLD', 'NPM_TOKEN')).toBe(false)
   expect(namedIn('NPM_TOKEN is read by npm itself', 'NPM_TOKEN')).toBe(false)
+})
+
+test("a project's notes are those of its repositories, by name or by key", () => {
+  const notes = [
+    { id: 'a', place: { kind: 'repository', repository: 'github.com/acme/docs' }, placeName: null },
+    { id: 'b', place: { kind: 'repository', repository: 'x' }, placeName: 'Acme/API' },
+    { id: 'c', place: { kind: 'everywhere' } },
+    { id: 'd', place: { kind: 'repository', repository: 'github.com/acme/docs-old' }, placeName: 'acme/docs-old' },
+  ]
+  expect(notesOf([{ name: 'acme/docs' }, { name: 'acme/api' }], notes).map(({ id }) => id)).toEqual(['a', 'b'])
 })

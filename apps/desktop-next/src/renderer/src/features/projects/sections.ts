@@ -16,6 +16,9 @@ export const SECTIONS: readonly ProjectSection[] = [
   { id: 'setup', label: 'Setup', group: 'Cloud machines' },
   { id: 'secrets', label: 'Secrets', group: 'Cloud machines' },
   { id: 'instructions', label: 'Instructions', group: 'Agents' },
+  // Kept by this computer's background service, for the project's folders here.
+  { id: 'memory', label: 'Memory', group: 'Agents', local: true },
+  { id: 'trust', label: 'Trust', group: 'Agents', local: true },
   { id: 'here', label: 'This computer', group: 'Local', local: true },
 ]
 

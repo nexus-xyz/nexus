@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useCopy, usePlaceChoice } from '@/models/copies'
-import { Ellipsis, FolderCog, Laptop, Shield } from 'lucide-react'
+import { Brain, Ellipsis, FolderCog, Laptop, Shield } from 'lucide-react'
 import type { GatewayProject } from '@shared/rest/projects'
 import { Row, Section } from '@/features/settings'
 import { canClone } from '@/models/clones'
@@ -13,7 +13,7 @@ import { Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger } from '@/
 import { Head } from './Head'
 import { copiesOf } from './words'
 
-/** A folder of this project, such as one that holds several of its repositories: its trust, as the project menu's. */
+/** A folder that could be this project's, before it is picked: its own trust and memory. The project's are on its pages. */
 const FolderTrust = ({ folder, name }: { folder: string; name: string }) => (
   <IconButton size="sm" icon={Shield} label={`Trust and memory for ${name}`} onClick={() => openOverlay('folder-settings', { project: folder })} />
 )
@@ -47,7 +47,6 @@ export function Here({ project }: { project: GatewayProject }) {
         {active && <Row label="Project folder" hint={paths?.[active.id] ?? active.name}>
           <Button size="sm" onClick={() => setChanging(!changing)}>{changing ? 'Cancel' : 'Change'}</Button>
           <Button size="sm" variant="ghost" onClick={() => useCopy.put(project.id, undefined)}>Forget</Button>
-          <FolderTrust folder={active.id} name={active.name} />
         </Row>}
         {(!active || changing) && folders.map(({ id, name }) => (
           <Row key={id} label={paths?.[id] ?? name}>
@@ -94,6 +93,10 @@ export function Here({ project }: { project: GatewayProject }) {
         })}
         {project.repos.length === 0 && <Row label="No repositories yet" hint="Add one in Repositories, then clone it here." />}
         {project.repos.length > 0 && !canClone() && <Row label="Can't find this project's folders" hint="The background service on this computer is too old. Update Nexus." />}
+      </Section>
+      <Section title="Agents on this computer">
+        <Row icon={Shield} label="Trust" hint="Whether agents use this project's own settings and hooks without asking." open={() => navigate('project', { project: project.id, tab: 'trust' })} />
+        <Row icon={Brain} label="Memory" hint="How agents share notes here, and the notes they saved." open={() => navigate('project', { project: project.id, tab: 'memory' })} />
       </Section>
     </>
   )
