@@ -1,81 +1,30 @@
-import { type QueryKey, useQuery } from '@tanstack/react-query'
-import { X } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import type { GatewayProject } from '@shared/rest/projects'
-import { confirm, DangerRow, Row, Section, useSave } from '@/features/settings'
+import { DangerRow, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
-import { refreshLinks } from '@/models/sessions/lists'
 import { readCloudProjects } from '@/models/sessions'
 import { call } from '@/services/platform'
-import { IconButton, Input, Select } from '@/ui'
+import { Head } from './Head'
+import { Ready } from './Ready'
+import { StackedField } from './Saved'
 
-/** A field that saves on Enter and when it is left. Nothing typed, or Escape, keeps what was there. */
-function Saved({ label, hint, field, value, placeholder, may, empty, max, refresh, onSave, children }: {
-  label: string
-  hint?: string
-  field: string
-  children?: ReactNode
-  value: string
-  placeholder?: string
-  may: boolean
-  empty?: boolean
-  max?: number
-  refresh: QueryKey[]
-  onSave(value: string): Promise<unknown>
-}) {
-  // A blur saves only this field. Tab must still reach the next one while the request runs.
-  const { save, busy, status } = useSave(...refresh)
-  const [typed, setTyped] = useState<string>()
-  const done = () => {
-    const next = typed?.trim()
-    setTyped(undefined)
-    if (next !== undefined && next !== value && (next || empty)) void save(() => onSave(next))
-  }
-  return (
-    <Row label={<span className="flex flex-wrap items-center gap-x-2">{label}{status}</span>} hint={hint}>
-      <span className="flex items-center gap-2">
-        <Input
-          aria-label={field}
-          disabled={!may || busy}
-          value={typed ?? value}
-          placeholder={placeholder}
-          maxLength={max}
-          className="w-56"
-          onChange={(event) => setTyped(event.target.value)}
-          onBlur={done}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return
-            if (event.key === 'Enter') event.currentTarget.blur()
-            if (event.key === 'Escape' && typed !== undefined) {
-              event.stopPropagation()
-              setTyped(undefined)
-            }
-          }}
-        />
-        {children}
-      </span>
-    </Row>
-  )
-}
-
+/** The first page of a project: its name and description, how ready it is for new sessions, and how to delete it. */
 export function General({ project }: { project: GatewayProject }) {
-  const { id, name, repos, admin, personal } = project
+  const { id, name, admin, personal } = project
   const { orgName } = useAccess()
   const org = orgName || 'the organization'
-  const linked = useQuery({ queryKey: ['linked-repos'], queryFn: () => call('projects.linkedRepos'), retry: false, enabled: admin })
   const described = useQuery({ queryKey: ['project-description', id], queryFn: () => call('projects.description', { project: id }), retry: false })
-  // Null: the server keeps none. A member sees the row when there is something to read.
+  // Null: the server keeps none. A member sees the field when there is something to read.
   const about = typeof described.data === 'string' && (admin || described.data) ? described.data : null
-  const listing = useSave(['project', id], ['project-setup', id])
-  const more = (linked.data ?? []).filter(({ key }) => !repos.some((repo) => repo.key === key))
   return (
     <>
-      <Section title="About">
-        <Saved
+      <Head title="Overview" hint="What this project is, and how ready it is for new sessions." />
+      <Section>
+        <StackedField
           label="Name"
-          hint={personal ? 'Only you see it.' : `Everyone in ${org} sees it.`}
+          hint={personal ? 'Only you see it' : `Everyone in ${org} sees it`}
           field="Project name"
           value={name}
           may={admin}
@@ -83,11 +32,12 @@ export function General({ project }: { project: GatewayProject }) {
           onSave={(next) => call('projects.rename', { project: id, name: next }).then(readCloudProjects)}
         />
         {about !== null && (
-          <Saved
+          <StackedField
             label="Description"
+            hint="Up to 2,000 characters"
             field="Project description"
             value={about}
-            placeholder="What it's for"
+            placeholder="What it's for: the product, the team, where to start"
             empty
             max={2000}
             may={admin}
@@ -96,36 +46,7 @@ export function General({ project }: { project: GatewayProject }) {
           />
         )}
       </Section>
-      <Section title={`Repositories (${repos.length})`} hint="Cloud machines clone each one at its branch." action={listing.status}>
-        {repos.map((repo) => (
-          <Saved
-            key={repo.key}
-            label={repo.name}
-            field={`Branch of ${repo.name}`}
-            value={repo.base}
-            placeholder="The default branch"
-            empty
-            may={admin}
-            refresh={[['project', id], ['project-setup', id]]}
-            onSave={(base) => call('projects.setRepo', { project: id, repo: repo.key, base: base || null })}
-          >
-            {admin && (
-              <IconButton
-                icon={X}
-                size="sm"
-                label={`Remove ${repo.name}`}
-                onClick={() => confirm({ title: `Remove ${repo.name} from ${name}?`, body: "New sessions won't have it. Copies that are already cloned aren't deleted. Nexus checks the project's setup again.", action: 'Remove', danger: true, run: () => call('projects.removeRepo', { project: id, repo: repo.key }).then(refreshLinks) })}
-              />
-            )}
-          </Saved>
-        ))}
-        {repos.length === 0 && <Row label="No repositories yet" hint="Sessions start in an empty folder." />}
-        {admin && (
-          <Row label="Add a repository" hint={linked.isError ? `Couldn't load the linked repositories. ${linked.error.message}` : linked.data && more.length === 0 ? `This project already has every repository linked to ${org}.` : undefined}>
-            {more.length > 0 && <Select key={repos.length} label="Add a repository" value={undefined} placeholder="Pick one…" disabled={listing.busy} options={more.map((repo) => ({ value: repo.key, label: repo.name }))} onValueChange={(repo) => void listing.save(() => call('projects.setRepo', { project: id, repo }).then(refreshLinks))} />}
-          </Row>
-        )}
-      </Section>
+      <Ready project={project} />
       {admin && (
         <Section title="Danger zone">
           <DangerRow
