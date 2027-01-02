@@ -400,6 +400,8 @@ where ((json_extract(body, '$.kind') = 'user' and json_extract(body, '$.from') i
        or (json_extract(body, '$.kind') = 'text' and json_extract(body, '$.parent') is null))
   and coalesce(json_extract(body, '$.text'), '') <> '';
 ";
+/// How long a connection waits for another's lock before it fails.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const SEARCH_EVENT: &str = "insert into events_fts (text, thread_id, seq) values (?1, ?2, ?3)";
 /// One row per session: its best-matching message (by rank), the most recently active sessions first, at most `?3`.
 /// The limit applies to sessions, so one long session with a match in every message cannot crowd the others out.
@@ -517,7 +519,7 @@ impl Target {
             Target::Memory(uri) => Connection::open_with_flags(uri, memory_flags()),
         }
         .map_err(sql)?;
-        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        db.busy_timeout(BUSY_WAIT).map_err(sql)?;
         // A reader never writes. In a shared in-memory database it also takes no table locks, so a write in progress
         // never makes it fail (a file's write-ahead log already lets readers and the writer pass each other).
         identity::install(&db)?;
@@ -1026,7 +1028,7 @@ impl Store {
         steps: &[layout::Step],
     ) -> std::result::Result<Store, layout::OpenError> {
         // Wait a moment for a lock instead of failing at once.
-        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        db.busy_timeout(BUSY_WAIT).map_err(sql)?;
         let file = match &target {
             Target::File(path) => Some(path.as_path()),
             Target::Memory(_) => None,

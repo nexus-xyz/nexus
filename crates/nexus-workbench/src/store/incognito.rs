@@ -85,14 +85,8 @@ impl Store {
         });
         let _ = self.db.pragma_update(None, "secure_delete", false);
         deleted?;
-        let busy: i64 = self
-            .db
-            .query_row("pragma wal_checkpoint(truncate)", [], |row| row.get(0))
-            .map_err(sql)?;
-        if busy != 0 {
-            eprintln!(
-                "nexus-workbench: {id}: a reader holds the log, so the incognito session's pages wait for the next try"
-            );
+        if let Err(error) = self.truncate_log() {
+            eprintln!("nexus-workbench: {id}: the incognito session's pages wait for the next try: {error}");
             return Ok(());
         }
         // The log is empty: every session deleted before it is gone from the file too.
@@ -100,5 +94,19 @@ impl Store {
             .execute("delete from incognito_sessions where deleted = 1", [])
             .map_err(sql)?;
         Ok(())
+    }
+
+    /// Empties the write-ahead log into the file, at once or not at all: it never waits for a reader, so neither a
+    /// delete nor the engine's start ([`crate::incognito::recover`]) is held up by another app's read.
+    fn truncate_log(&self) -> Result<()> {
+        self.db.busy_timeout(std::time::Duration::ZERO).map_err(sql)?;
+        let busy = self
+            .db
+            .query_row("pragma wal_checkpoint(truncate)", [], |row| row.get::<_, i64>(0));
+        self.db.busy_timeout(super::BUSY_WAIT).map_err(sql)?;
+        match busy.map_err(sql)? {
+            0 => Ok(()),
+            _ => Err("a reader holds the log".into()),
+        }
     }
 }

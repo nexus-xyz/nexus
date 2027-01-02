@@ -133,29 +133,52 @@ async fn an_incognito_sessions_messages_never_reach_the_search_index() {
     assert_ne!(search_pages(&bench.file()), before);
 }
 
-#[tokio::test]
-async fn a_reader_holding_the_log_keeps_the_mark_until_a_later_try_empties_it() {
-    let bench = Bench::new();
-    let (workbench, project) = bench.open();
-    let id = incognito_session(&workbench, &project).await;
-    let reader = rusqlite::Connection::open(bench.file()).expect("reader");
+/// Far less than the store's wait for a lock: a delete or a start that waited for the reader would take longer.
+const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Another app that reads the store, as an older app does while this one takes over.
+fn reading(file: &Path) -> rusqlite::Connection {
+    let reader = rusqlite::Connection::open(file).expect("reader");
     reader.execute_batch("begin").expect("begin");
     let _: i64 = reader
         .query_row("select count(*) from threads", [], |row| row.get(0))
         .expect("a read that holds the log");
+    reader
+}
 
+#[tokio::test]
+async fn a_reader_holding_the_log_delays_no_delete_or_start_and_a_later_start_empties_it() {
+    let bench = Bench::new();
+    let (workbench, project) = bench.open();
+    let id = incognito_session(&workbench, &project).await;
+    let reader = reading(&bench.file());
+
+    let began = std::time::Instant::now();
     workbench.delete_thread(&id).await.expect("deleted");
+    assert!(began.elapsed() < AT_ONCE, "the delete waited {:?}", began.elapsed());
     assert!(workbench.record(&id).is_err(), "its rows are gone");
     assert_eq!(
         workbench.store().incognito_sessions().expect("read"),
         std::slice::from_ref(&id)
     );
     assert!(on_disk(&bench.file(), SECRET), "the log still holds the message");
+    workbench.shutdown().await;
+    drop(workbench);
+
+    // The engine starts while the reader still holds the log: it tries, and does not wait.
+    let began = std::time::Instant::now();
+    let store = crate::Store::open(&bench.file()).expect("store");
+    let held = Workbench::new(store, bench.host.clone(), crate::Config::default()).expect("a start");
+    assert!(began.elapsed() < AT_ONCE, "the start waited {:?}", began.elapsed());
+    assert_eq!(
+        held.store().incognito_sessions().expect("read"),
+        std::slice::from_ref(&id)
+    );
+    held.shutdown().await;
+    drop(held);
 
     reader.execute_batch("commit").expect("commit");
     drop(reader);
-    workbench.shutdown().await;
-    drop(workbench);
     let store = crate::Store::open(&bench.file()).expect("store");
     let again = Workbench::new(store, bench.host.clone(), crate::Config::default()).expect("the next start");
     assert!(again.store().incognito_sessions().expect("read").is_empty());
