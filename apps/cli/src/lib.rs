@@ -53,6 +53,7 @@ pub mod jobs;
 pub mod json;
 pub mod local_review;
 pub mod machines;
+pub mod machines_clone;
 pub mod machines_delete;
 pub mod mcp;
 pub mod members;

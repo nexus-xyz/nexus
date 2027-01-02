@@ -112,6 +112,8 @@ declare module './api' {
     'cloud.sleep': { params: { machine: string }; result: void }
     /** The machine and its disk, for good. One that Gateway no longer has counts as deleted. */
     'cloud.delete': { params: { machine: string }; result: void }
+    /** A copy of a sleeping machine, in a new session. Its machine is `queued` or `creating` for a few minutes. */
+    'cloud.clone': { params: { machine: string; title?: string }; result: { session: string; machine: CloudMachine } }
   }
 }
 
@@ -147,29 +149,54 @@ export const readMachineSettings = (answer: unknown): MachineSettings => ({
 
 const time = (value: unknown) => (typeof value === 'number' ? value : typeof value === 'string' ? optionalMillis(value) : undefined)
 
+/** One machine as Gateway sends it. Undefined: it has no id. */
+export function readMachine(value: unknown): CloudMachine | undefined {
+  const m = obj(value)
+  if (!str(m.id)) return undefined
+  return {
+    id: str(m.id),
+    name: str(m.name).trim(),
+    session: str(m.sessionId),
+    title: str(m.title).trim(),
+    state: str(m.state) || 'starting',
+    error: str(m.error),
+    stopReason: str(m.stopReason),
+    online: 'hostOnline' in m ? bool(m.hostOnline) : undefined,
+    sleepAt: time(m.sleepAt),
+    sleepingSince: time(m.sleepingSince),
+    queuedUntil: time(m.queuedUntil),
+    nextRunAt: time(m.nextRunAt),
+    sessionState: str(m.sessionState) || undefined,
+    sessionArchivedAt: time(m.sessionArchivedAt),
+    restorableUntil: time(m.restorableUntil),
+  }
+}
+
 /** Without those that Gateway runs a bot on (`managedBy`): a person has nothing to do with them, and no session there. */
-export const readMachines = (answer: unknown): CloudMachine[] =>
-  list(answer, 'machines').flatMap((m) =>
-    str(m.id) && !m.managedBy
-      ? {
-          id: str(m.id),
-          name: str(m.name).trim(),
-          session: str(m.sessionId),
-          title: str(m.title).trim(),
-          state: str(m.state) || 'starting',
-          error: str(m.error),
-          stopReason: str(m.stopReason),
-          online: 'hostOnline' in m ? bool(m.hostOnline) : undefined,
-          sleepAt: time(m.sleepAt),
-          sleepingSince: time(m.sleepingSince),
-          queuedUntil: time(m.queuedUntil),
-          nextRunAt: time(m.nextRunAt),
-          sessionState: str(m.sessionState) || undefined,
-          sessionArchivedAt: time(m.sessionArchivedAt),
-          restorableUntil: time(m.restorableUntil),
-        }
-      : [],
-  )
+export const readMachines = (answer: unknown): CloudMachine[] => list(answer, 'machines').flatMap((m) => (m.managedBy ? [] : (readMachine(m) ?? [])))
+
+/** Gateway's refusals of a clone, in words. */
+const CLONE_REFUSALS: Record<string, string> = {
+  cloud_machine_running: 'Only a sleeping machine can be cloned. Put it to sleep first.',
+  cloud_machine_gone: "This machine's disk expired, so it can't be cloned.",
+  cloud_clone_unsupported: "This machine's cloud provider can't clone machines.",
+}
+
+/** The new session and its machine, `queued` or `creating` while the copy is made. */
+export async function cloneMachine(ask: () => Promise<unknown>): Promise<{ session: string; machine: CloudMachine }> {
+  let answer: unknown
+  try {
+    answer = await ask()
+  } catch (error) {
+    if (!(error instanceof GatewayError)) throw error
+    const words = CLONE_REFUSALS[error.code ?? ''] ?? (error.status === 410 ? CLONE_REFUSALS.cloud_machine_gone : error.status === 405 ? "This Gateway can't clone machines yet." : undefined)
+    if (words) throw new Error(words, { cause: error })
+    throw error
+  }
+  const machine = readMachine(obj(answer).machine)
+  if (!machine) throw new Error("Gateway didn't say which machine the clone runs on.")
+  return { session: str(obj(answer).sessionId) || machine.session, machine }
+}
 
 /** What `read` gives, or null when Gateway refuses with one of these. */
 const unless = async <T>(statuses: number[], read: Promise<T>): Promise<T | null> => {
@@ -211,6 +238,7 @@ export default defineRest<'cloud'>({
   'cloud.wake': ({ machine }, rest) => wake(() => rest.post(`${MACHINES}/${seg(machine)}/wake`, {})),
   'cloud.sleep': async ({ machine }, rest) => void (await rest.post(`${MACHINES}/${seg(machine)}/sleep`, {})),
   'cloud.delete': async ({ machine }, rest) => void (await unless([404], rest.delete(`${MACHINES}/${seg(machine)}`))),
+  'cloud.clone': ({ machine, title }, rest) => cloneMachine(() => rest.post(`${MACHINES}/${seg(machine)}/clone`, title === undefined ? {} : { title })),
   'cloud.link': async ({ machine, port }, rest) => ({ url: str(obj(await rest.post(`${MACHINES}/${seg(machine)}/links`, port === undefined ? { kind: 'desktop' } : { kind: 'port', port })).url) }),
   'cloud.files': ({ session }, rest) =>
     unless(

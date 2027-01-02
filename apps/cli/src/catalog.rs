@@ -1050,8 +1050,8 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Disconnect one of your accounts, or with --org the organization's",
             ),
             (
-                "machines [list|show|sleep|wake|delete]",
-                "Your cloud machines: which run, why one sleeps; put one to sleep, wake or delete it, or delete them in bulk",
+                "machines [list|show|sleep|wake|clone|delete]",
+                "Your cloud machines: which run, why one sleeps; put one to sleep, wake, clone or delete it, or delete them in bulk",
             ),
             (
                 "notices [list|dismiss|send|history|withdraw|switch]",
@@ -1391,6 +1391,14 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "machines --older-than",
         "Only machines asleep (else made) at least this long ago, such as 7d or 12h",
+    ),
+    (
+        "machines clone --title",
+        "The new session's title (default: the machine's session title)",
+    ),
+    (
+        "machines clone --wait",
+        "Wait until the new machine is ready, 15 minutes at most (exit 1 when it fails)",
     ),
     (
         "machines --confirm",
@@ -2999,14 +3007,15 @@ pub fn command_catalog(version: &str) -> Value {
             )],
             ..lit(
                 "machines",
-                "nexus machines [list|show|sleep|wake|delete] [<id>…]",
-                "Your cloud machines in this organization, one per cloud session: their state, size, why one sleeps and until when its disk is kept. Put one to sleep or wake it; the app also wakes it when you use the session. Delete machines by id, or in bulk by what became of their session: a bulk delete lists what it picks until --confirm DELETE",
+                "nexus machines [list|show|sleep|wake|clone|delete] [<id>…]",
+                "Your cloud machines in this organization, one per cloud session: their state, size, why one sleeps and until when its disk is kept. Put one to sleep or wake it; the app also wakes it when you use the session. Clone a sleeping one into a new session. Delete machines by id, or in bulk by what became of their session: a bulk delete lists what it picks until --confirm DELETE",
                 &[
                     "nexus machines",
                     "nexus machines list --orphans",
                     "nexus machines show cm_…",
                     "nexus machines sleep cm_…",
                     "nexus machines wake cm_…",
+                    "nexus machines clone cm_… --title \"Try the other fix\" --wait",
                     "nexus machines delete cm_… cm_…",
                     "nexus machines delete --archived --orphans --older-than 7d",
                     "nexus machines delete --sleeping --older-than 30d --confirm DELETE",

@@ -1,5 +1,6 @@
-//! `nexus machines` against a stand-in Gateway: the list, one machine, sleep and wake, and deleting machines by id or in
-//! bulk. `old` stands in for a Gateway from before `sessionState`, `sessionArchivedAt` and `restorableUntil`.
+//! `nexus machines` against a stand-in Gateway: the list, one machine, sleep and wake, clone, and deleting machines by id
+//! or in bulk. `old` stands in for a Gateway from before `sessionState`, `sessionArchivedAt`, `restorableUntil` and the
+//! clone route.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -63,7 +64,8 @@ fn without_session_fields(mut machine: Value) -> Value {
     machine
 }
 
-fn route(method: &str, path: &str, old: bool) -> Response {
+/// `times`: how many times this method and path were called before.
+fn route(method: &str, path: &str, old: bool, times: usize) -> Response {
     let listed = |machines: Vec<Value>| {
         let machines: Vec<Value> = if old {
             machines.into_iter().map(without_session_fields).collect()
@@ -74,7 +76,25 @@ fn route(method: &str, path: &str, old: bool) -> Response {
     };
     let stopping =
         json!({ "error": { "message": "This machine is still going to sleep", "code": "cloud_machine_stopping" } });
+    let refused = |status: u16, code: &str| answer(status, json!({ "error": { "message": "Refused", "code": code } }));
+    let cloned = |id: &str, state: &str| {
+        answer(
+            202,
+            json!({ "sessionId": "th_10", "machine": machine(id, json!({ "sessionId": "th_10", "state": state })) }),
+        )
+    };
     match (method, path) {
+        ("POST", "/v1/cloud/machines/cm_2/clone") if !old => cloned("cm_10", "queued"),
+        ("GET", "/v1/cloud/machines/cm_10") => machine_answer("cm_10", if times < 2 { "creating" } else { "ready" }),
+        ("POST", "/v1/cloud/machines/cm_12/clone") => cloned("cm_13", "creating"),
+        ("GET", "/v1/cloud/machines/cm_13") => answer(
+            200,
+            machine("cm_13", json!({ "state": "failed", "error": "The disk copy failed" })),
+        ),
+        ("POST", "/v1/cloud/machines/cm_1/clone") if !old => refused(409, "cloud_machine_running"),
+        ("POST", "/v1/cloud/machines/cm_3/clone") if !old => refused(410, "cloud_machine_gone"),
+        ("POST", "/v1/cloud/machines/cm_5/clone") if !old => refused(409, "cloud_clone_unsupported"),
+        ("POST", "/v1/cloud/machines/cm_14/clone") => refused(405, "method_not_allowed"),
         ("GET", "/v1/cloud/machines") => listed(machines()),
         ("GET", "/v1/cloud/machines/cm_2") => answer(200, machines()[1].clone()),
         ("POST", "/v1/cloud/machines/cm_1/sleep") => answer(200, machine("cm_1", asleep())),
@@ -101,10 +121,15 @@ struct Seen {
     method: String,
     path: String,
     idempotent: bool,
+    body: Value,
 }
 
 fn answer(status: u16, body: Value) -> Response {
     (StatusCode::from_u16(status).expect("status"), axum::Json(body)).into_response()
+}
+
+fn machine_answer(id: &str, state: &str) -> Response {
+    answer(200, machine(id, json!({ "sessionId": "th_10", "state": state })))
 }
 
 fn gateway(old: bool) -> (String, Arc<Mutex<Vec<Seen>>>) {
@@ -123,12 +148,25 @@ fn gateway(old: bool) -> (String, Arc<Mutex<Vec<Seen>>>) {
                     let method = request.method().to_string();
                     let path = request.uri().path().to_string();
                     let idempotent = request.headers().contains_key("idempotency-key");
-                    log.lock().expect("log").push(Seen {
-                        method: method.clone(),
-                        path: path.clone(),
-                        idempotent,
-                    });
-                    route(&method, &path, old)
+                    let bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+                        .await
+                        .unwrap_or_default();
+                    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                    let times = {
+                        let mut log = log.lock().expect("log");
+                        let times = log
+                            .iter()
+                            .filter(|call| call.method == method && call.path == path)
+                            .count();
+                        log.push(Seen {
+                            method: method.clone(),
+                            path: path.clone(),
+                            idempotent,
+                            body,
+                        });
+                        times
+                    };
+                    route(&method, &path, old, times)
                 }
             });
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -346,6 +384,116 @@ fn says_when_a_machine_cannot_wake_yet_or_ever() {
             gone.err
         );
     }
+}
+
+#[test]
+fn clones_a_sleeping_machine_into_a_new_session() {
+    let cloned = run(&["machines", "clone", "cm_2", "--title", "Try the other fix"]);
+    assert_eq!(cloned.code, 0, "{}", cloned.err);
+    let call = cloned.seen.last().expect("a call");
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str(), call.idempotent),
+        ("POST", "/v1/cloud/machines/cm_2/clone", true)
+    );
+    assert_eq!(call.body, json!({ "title": "Try the other fix" }));
+    assert!(
+        cloned
+            .out
+            .contains("Cloning cm_2 into session th_10, on machine cm_10."),
+        "{}",
+        cloned.out
+    );
+    assert!(cloned.out.contains("--wait waits for it"), "{}", cloned.out);
+
+    let json_out = run(&["machines", "clone", "cm_2", "--json"]);
+    assert_eq!(json_out.code, 0, "{}", json_out.err);
+    assert_eq!(json_out.seen.last().expect("a call").body, json!({}));
+    let printed: Value = serde_json::from_str(&json_out.out).expect("json");
+    assert_eq!(printed["sessionId"], "th_10");
+    assert_eq!(printed["machine"]["state"], "queued");
+}
+
+#[test]
+fn waits_for_the_clone_to_be_ready() {
+    let waited = run(&["machines", "clone", "cm_2", "--wait"]);
+    assert_eq!(waited.code, 0, "{}", waited.err);
+    let reads = waited
+        .seen
+        .iter()
+        .filter(|call| call.method == "GET" && call.path == "/v1/cloud/machines/cm_10")
+        .count();
+    assert_eq!(reads, 3);
+    assert!(
+        waited
+            .out
+            .contains("cm_10 is ready: session th_10 runs on a copy of cm_2."),
+        "{}",
+        waited.out
+    );
+
+    let json_out = run(&["machines", "clone", "cm_2", "--wait", "--json"]);
+    assert_eq!(json_out.code, 0, "{}", json_out.err);
+    let printed: Value = serde_json::from_str(&json_out.out).expect("json");
+    assert_eq!(
+        (printed["id"].as_str(), printed["state"].as_str()),
+        (Some("cm_10"), Some("ready"))
+    );
+
+    let failed = run(&["machines", "clone", "cm_12", "--wait", "--json"]);
+    assert_eq!(failed.code, 1);
+    let error: Value = serde_json::from_str(&failed.err).expect("json error");
+    assert_eq!(error["error"]["code"], "machine_clone_failed");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("The disk copy failed")),
+        "{}",
+        failed.err
+    );
+}
+
+/// The stable code of a clone's refusal, with its message.
+fn clone_refusal(id: &str, old: bool) -> (String, String) {
+    let refused = run_against(&["machines", "clone", id, "--json"], old);
+    assert_eq!(refused.code, 1, "{id}: {}", refused.out);
+    let error: Value = serde_json::from_str(&refused.err).expect("json error");
+    (
+        error["error"]["code"].as_str().unwrap_or_default().to_string(),
+        refused.err,
+    )
+}
+
+#[test]
+fn says_why_a_machine_cannot_be_cloned() {
+    let (code, err) = clone_refusal("cm_1", false);
+    assert_eq!(code, "cloud_machine_running");
+    assert!(err.contains("nexus machines sleep cm_1"), "{err}");
+
+    let (code, err) = clone_refusal("cm_3", false);
+    assert_eq!(code, "machine_gone");
+    assert!(err.contains("disk expired"), "{err}");
+
+    let (code, err) = clone_refusal("cm_5", false);
+    assert_eq!(code, "cloud_clone_unsupported");
+    assert!(err.contains("does not copy machines"), "{err}");
+
+    let (code, _) = clone_refusal("cm_9", false);
+    assert_eq!(code, "machine_not_found");
+
+    assert_eq!(run(&["machines", "clone"]).code, 2);
+    assert_eq!(run(&["machines", "clone", "cm_2", "--title"]).code, 2);
+}
+
+#[test]
+fn says_when_this_gateway_cannot_clone_yet() {
+    // An older Gateway answers the route 404, yet knows the machine; or it answers 405.
+    for (id, old) in [("cm_2", true), ("cm_14", false)] {
+        let (code, err) = clone_refusal(id, old);
+        assert_eq!(code, "machines_clone_unavailable", "{id}");
+        assert!(err.contains("cannot clone machines yet"), "{id}: {err}");
+    }
+    // A machine that is not yours stays not found there too.
+    assert_eq!(clone_refusal("cm_9", true).0, "machine_not_found");
 }
 
 #[test]

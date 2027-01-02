@@ -36,4 +36,33 @@ describe('cloud machines', () => {
     await expect(remove()).rejects.toMatchObject({ status: 403 })
     expect(asked).toHaveLength(3)
   })
+  it('clones a sleeping machine into a new session', async () => {
+    const posted: unknown[] = []
+    const rest = {
+      post: async (path: string, body: unknown) => {
+        posted.push([path, body])
+        return { sessionId: 'cs_2', machine: { id: 'cm_2', sessionId: 'cs_2', title: 'Try again', state: 'creating', managedBy: null } }
+      },
+    } as unknown as Rest
+    const cloned = await cloud['cloud.clone']!({ machine: 'cm 1', title: 'Try again' }, rest)
+    expect(cloned).toMatchObject({ session: 'cs_2', machine: { id: 'cm_2', session: 'cs_2', title: 'Try again', state: 'creating' } })
+    await cloud['cloud.clone']!({ machine: 'cm_1' }, rest)
+    expect(posted).toEqual([
+      ['/v1/cloud/machines/cm%201/clone', { title: 'Try again' }],
+      ['/v1/cloud/machines/cm_1/clone', {}],
+    ])
+  })
+  it('says why a machine cannot be cloned', async () => {
+    const refused = (status: number, code: string | null) => new GatewayError('No.', status, code, null)
+    const { rest } = gateway({
+      'POST /v1/cloud/machines/cm_1/clone': [refused(409, 'cloud_machine_running'), refused(410, 'cloud_machine_gone'), refused(409, 'cloud_clone_unsupported'), refused(405, null), refused(403, 'forbidden'), {}],
+    })
+    const clone = () => cloud['cloud.clone']!({ machine: 'cm_1' }, rest)
+    await expect(clone()).rejects.toThrow('Put it to sleep first')
+    await expect(clone()).rejects.toThrow('disk expired')
+    await expect(clone()).rejects.toThrow("can't clone machines")
+    await expect(clone()).rejects.toThrow("This Gateway can't clone machines yet")
+    await expect(clone()).rejects.toMatchObject({ status: 403 })
+    await expect(clone()).rejects.toThrow("didn't say which machine")
+  })
 })
