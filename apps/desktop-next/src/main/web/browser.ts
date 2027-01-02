@@ -52,6 +52,8 @@ export class Tab {
   error: string | null = null
   /** The agent used this tab. Nexus's gate decides what it may do there, at each call (./agent.ts). */
   used = false
+  /** The person's alone, such as a sign-in (./signIn.ts): the agent never sees, reads or drives it. Nor what it opens. */
+  person = false
   /** The address of a page that did not load. */
   failed: string | null = null
 
@@ -192,8 +194,8 @@ export class Browser {
   close(tab: Tab) {
     const at = this.tabs.indexOf(tab)
     if (at < 0) return
-    // A page that closed itself took its history along.
-    if (!tab.contents.isDestroyed()) {
+    // A page that closed itself took its history along. A tab of the person alone would come back as anyone's.
+    if (!tab.person && !tab.contents.isDestroyed()) {
       const history = tab.asleep ? tab.asleep.history : historyOf(tab)
       if (history?.entries.some(({ url }) => webUrl(url))) this.#closed = [...this.#closed, history].slice(-MOST_CLOSED)
     }
@@ -235,7 +237,8 @@ export class Browser {
     // A window that a page opened talks to it.
     if (this.#popups.size > 0 || this.agent.doing) return
     for (const tab of [...this.tabs]) {
-      if (tab.asleep || tab.contents.isDestroyed()) continue
+      // A sign-in waits on its own page: one that slept would be another.
+      if (tab.asleep || tab.person || tab.contents.isDestroyed()) continue
       const shown = this.onScreen && tab === this.active
       if (shown) tab.seen = now
       const facts = { url: tab.error ? '' : tab.url, shown, playing: tab.contents.isCurrentlyAudible(), loading: tab.contents.isLoadingMainFrame(), typed: tab.typed, agent: tab.used, unseen: now - tab.seen }
@@ -301,11 +304,12 @@ export class Browser {
           const next = this.#add(new Tab(options), disposition !== 'background-tab')
           // The agent's own click opened it: the agent may use it, where Nexus's gate allows.
           next.used = tab.used
+          next.person = tab.person
           return next.contents
         },
       }
     })
-    contents.on('did-create-window', (popup) => this.#popup(popup))
+    contents.on('did-create-window', (popup) => this.#popup(popup, tab.person))
     contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
       if (!isMainFrame || isSameDocument) return
       tab.typed = false
@@ -381,13 +385,14 @@ export class Browser {
     this.#opened = [...this.#opened.filter((at) => now - at < 2_000), now]
     return this.#opened.length <= 3
   }
-  #popup(popup: BrowserWindow) {
+  #popup(popup: BrowserWindow, person: boolean) {
     const { webContents } = popup
     this.#popups.add(popup)
     this.#guard(webContents)
     webContents.setWindowOpenHandler(({ url }) => {
       const href = webUrl(url)
-      if (href && this.#mayOpen()) this.newTab(href)
+      const next = href && this.#mayOpen() ? this.newTab(href) : null
+      if (next) next.person = person
       return { action: 'deny' }
     })
     popup.removeMenu()

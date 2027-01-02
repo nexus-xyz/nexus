@@ -7,7 +7,7 @@ import { log } from '../log'
 import { onNews, person } from '../news'
 import { Deleted } from '../news-rules'
 import { quitting } from '../quit'
-import { ask, pageWindow, send } from '../windows'
+import { ask, pageWindow, send, sendAll } from '../windows'
 import { Agent } from './agent'
 import { Browser, type Hooks } from './browser'
 import { pickOnPage } from './page'
@@ -16,6 +16,7 @@ import { jpegOf } from './picture'
 import { addressOf, SLEEPS_AFTER } from './rules'
 import { forgetPages, savedPages, savePages } from './saved'
 import { servers } from './servers'
+import { endSignIn, openSignIn } from './signIn'
 
 // The Browser of each session, and what pages and agents ask of it.
 
@@ -61,10 +62,13 @@ const hooks: Hooks = {
   key: (browser, input) => key(browser, input),
 }
 
-/** A new tab has no address to keep. On the way out the pages close by themselves, and what is kept stays. */
+/**
+ * A new tab has no address to keep, and a sign-in's address is good for one go. On the way out the pages close by
+ * themselves, and what is kept stays.
+ */
 function keepPages({ session, tabs, active }: Browser, last = false) {
   if (quitting() && !last) return
-  const pages = tabs.filter(({ url }) => url)
+  const pages = tabs.filter(({ url, person }) => url && !person)
   savePages(session, pages.length ? { urls: pages.map(({ url }) => url), active: Math.max(0, active ? pages.indexOf(active) : 0) } : undefined)
 }
 
@@ -103,7 +107,11 @@ export function endBrowsers() {
 // ---- The agent -------------------------------------------------------------------------------------------------
 
 const running = new Map<string, AbortController>()
-export function runTool({ id, session, tool, args }: Extract<HostToMain, { kind: 'tool' }>) {
+export function runTool({ id, session, tool, args, feature }: Extract<HostToMain, { kind: 'tool' }>) {
+  if (feature === 'signIn') {
+    const { browser } = open(session)
+    return openSignIn(id, browser, args, (reply) => tell({ kind: 'tool-answer', id, answer: 'answer' in reply ? reply.answer : undefined, ...('error' in reply && { error: reply.error }) }), () => reveal(browser))
+  }
   const over = new AbortController()
   running.set(id, over)
   const { agent } = open(session)
@@ -116,7 +124,23 @@ export function runTool({ id, session, tool, args }: Extract<HostToMain, { kind:
     })
     .catch((error: Error) => log('error', `a browser tool: ${error.message}`))
 }
-export const endTool = (id: string) => running.get(id)?.abort()
+export function endTool(id: string) {
+  running.get(id)?.abort()
+  endSignIn(id)
+}
+
+/** The person has to see the Browser: its own window comes forward, or the session's window shows it beside the session. */
+function reveal(browser: Browser) {
+  const { session, holder, detached } = browser
+  if (detached && holder && !holder.isDestroyed()) {
+    if (holder.isMinimized()) holder.restore()
+    holder.show()
+    holder.focus()
+    return
+  }
+  sendAll('app.web.wants', { session, what: 'show' })
+  ask({ kind: 'path', path: `/session/${encodeURIComponent(session)}` })
+}
 
 // ---- Keys while a website has the keyboard ---------------------------------------------------------------------
 

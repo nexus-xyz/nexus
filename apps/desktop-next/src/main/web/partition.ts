@@ -30,6 +30,21 @@ export function websites(): Session {
   return own
 }
 
+/**
+ * Electron takes one `onBeforeRequest` for each session, so this is the only one of the websites' store. It sees the
+ * plain http requests of every page while a sign-in waits (./signIn.ts), and none otherwise. Null: it stops.
+ */
+export type Loopback = (details: Electron.OnBeforeRequestListenerDetails, answer: (response: Electron.CallbackResponse) => void) => void
+let hooked: Session | null = null
+export function onLoopback(listener: Loopback | null) {
+  // The store it went on, also when another person signed in since.
+  hooked?.webRequest.onBeforeRequest(null)
+  hooked = null
+  if (!listener) return
+  hooked = websites()
+  hooked.webRequest.onBeforeRequest({ urls: ['http://*/*'] }, listener)
+}
+
 export function startWebsites() {
   // No website gets a certificate of the person that names them.
   app.on('select-client-certificate', (event, _contents, _url, _list, answer) => {
