@@ -101,6 +101,19 @@ export default {
     all.splice(all.indexOf(machine(world, params.id!)), 1)
     return {}
   },
+  // A clone copies a sleeping machine into a new session; the copy takes a moment, as a real one does.
+  'POST /v1/cloud/machines/:id/clone': ({ world, params, body }) => {
+    const one = machine(world, params.id!)
+    if (one.state === 'gone') throw new Refused(410, 'cloud_machine_gone', "This machine's disk expired.")
+    if (one.state !== 'sleeping') throw new Refused(409, 'cloud_machine_running', 'Only a sleeping machine can be cloned. Put it to sleep first.')
+    const all = machines(world)
+    const session = `cs_clone${all.length}`
+    const { title } = (body ?? {}) as { title?: string }
+    const copy: Machine = { id: `cm_${session}`, name: 'Cloud', sessionId: session, title: title ?? one.title, state: 'creating', sessionState: 'live', sessionArchivedAt: null, restorableUntil: null }
+    all.unshift(copy)
+    setTimeout(() => Object.assign(copy, { state: 'ready', hostOnline: true }), 6_000)
+    return { sessionId: session, machine: copy }
+  },
   'POST /v1/cloud/machines/:id/links': ({ world, params, body }) => {
     const one = machine(world, params.id!)
     const { kind, port } = body as { kind?: string; port?: number }

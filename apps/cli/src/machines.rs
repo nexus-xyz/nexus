@@ -1,6 +1,7 @@
 //! `nexus machines`: your cloud machines in this organization, through `/v1/cloud/machines`. Read them, put one to
-//! sleep, wake one, and delete them by id or in bulk ([`crate::machines_delete`]). A machine belongs to one desktop
-//! session; creating one stays with the session in the app. `--json` prints Gateway's answer as it is.
+//! sleep, wake one, copy a sleeping one into a new session ([`crate::machines_clone`]), and delete them by id or in
+//! bulk ([`crate::machines_delete`]). A machine belongs to one desktop session; creating one stays with the session in
+//! the app. `--json` prints Gateway's answer as it is.
 //!
 //! Gateway may say what became of each machine's session (`sessionState`: `live`, `archived`, `deleted` or `none`),
 //! when it was archived (`sessionArchivedAt`) and until when a sleeping machine's disk is kept (`restorableUntil`). An
@@ -16,6 +17,7 @@ use crate::cli::Cmd;
 use crate::client::enc;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::{a, js_string, s, t};
+use crate::machines_clone::clone_command;
 use crate::machines_delete::{Pick, delete_command, pick};
 use crate::style::{Column, Row, ago, col, flex, kv, list, now_ms, pairs, parse_ms};
 
@@ -35,6 +37,10 @@ pub const MACHINE_COMMANDS: &[(&str, &str)] = &[
     (
         "wake <id>",
         "Wake a sleeping machine: it starts again from its kept disk",
+    ),
+    (
+        "clone <id> [--title <text>] [--wait]",
+        "Copy a sleeping machine into a new cloud session; the copy takes a few minutes, --wait waits until it is ready",
     ),
     (
         "delete <id>...",
@@ -93,7 +99,7 @@ fn until(iso: &str, now: f64) -> String {
 }
 
 /// A machine Gateway no longer keeps: its disk expired, so nothing can wake it.
-fn gone(id: &str) -> Error {
+pub(crate) fn gone(id: &str) -> Error {
     CliError::hint(
         format!("{id} is gone: its disk expired or it was deleted, so it cannot be restored."),
         "`nexus machines` lists the machines you still have.",
@@ -258,6 +264,7 @@ pub fn machines_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     match action {
         "list" => list_machines(cmd),
         "delete" => delete_command(&args[1..], cmd),
+        "clone" => clone_command(&args[1..], cmd),
         "show" | "sleep" | "wake" => {
             let Some(id) = args.get(1) else {
                 return usage(
@@ -285,7 +292,7 @@ pub fn machines_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         }
         other => usage(
             format!("Unknown command `nexus machines {other}`."),
-            Some("Use list, show, sleep, wake or delete."),
+            Some("Use list, show, sleep, wake, clone or delete."),
         ),
     }
 }
