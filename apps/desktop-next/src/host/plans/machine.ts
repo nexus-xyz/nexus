@@ -1,6 +1,6 @@
 import WebSocket from 'ws'
-import type { Gateway } from '@shared/gateway'
-import { seg } from '@shared/rest/read'
+import { type Gateway, GatewayError } from '@shared/gateway'
+import { obj, seg, str } from '@shared/rest/read'
 import { v1Call } from '../local'
 import type { PlanToken } from '@shared/planToken'
 
@@ -26,11 +26,33 @@ const INSTRUCTIONS = `# You are on a Nexus cloud machine
 /** A connection to the engine of the person's own cloud machine, through Gateway's relay. Gateway checks who it is. */
 export function machineSocket({ base, token, client }: { base: string; token: string | null; client: string }, machine: string): WebSocket {
   // It follows no redirect, so what goes over it goes to this address and no other.
-  return new WebSocket(`${base.replace(/^http/, 'ws').replace(/\/+$/, '')}/v1/cloud/machines/${seg(machine)}/connect`, {
+  const socket = new WebSocket(`${base.replace(/^http/, 'ws').replace(/\/+$/, '')}/v1/cloud/machines/${seg(machine)}/connect`, {
     headers: { authorization: `Bearer ${token}`, 'x-nexus-client': client },
     handshakeTimeout: 20_000,
     perMessageDeflate: false,
   })
+  // Gateway refused the connection: the error says its status and code (`host_offline` while the machine comes up), not
+  // only "Unexpected server response".
+  socket.once('unexpected-response', (request, response) => {
+    let text = ''
+    response.setEncoding('utf8')
+    response.on('data', (chunk: string) => void (text.length < 4096 && (text += chunk)))
+    response.on('end', () => {
+      request.destroy()
+      const status = response.statusCode ?? 0
+      socket.emit('error', new GatewayError(`Gateway refused the machine's connection (${status})`, status, codeOf(text), null))
+    })
+  })
+  return socket
+}
+
+/** The `error.code` of a Gateway error body. */
+function codeOf(text: string): string | null {
+  try {
+    return str(obj(obj(JSON.parse(text)).error).code) || null
+  } catch {
+    return null
+  }
 }
 
 /** Writes the token on the machine, in a file that only its agents' service reads. False: the machine did not keep it. */

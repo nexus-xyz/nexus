@@ -115,8 +115,17 @@ export interface LocalAgent {
   version: string | null
 }
 
+/** A local bot's one session on this computer, and where each of its turns is in it, by the run's id and event seq. */
+export interface LocalBotTurns {
+  session: string
+  generation: number
+  turns: Record<string, { start: number; end?: number }>
+}
+
 export interface LocalApi {
   'local.agents': { params: void; result: LocalAgent[] }
+  /** Null: this computer ran no turn of the bot. */
+  'local.botTurns': { params: { bot: string }; result: LocalBotTurns | null }
   /** The sessions of this computer whose prompts or answers hold the words (3 letters or more), with the words around and the event they are in. */
   'local.search': { params: { query: string }; result: { session: string; seq: number; snippet: string }[] }
   /** Where each project of this computer is, by its id. */

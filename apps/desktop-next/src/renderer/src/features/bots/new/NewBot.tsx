@@ -1,6 +1,6 @@
 import { Building2, Lock, User, Users } from 'lucide-react'
 import { useState } from 'react'
-import type { Bot, NewBot } from '@shared/rest/bots'
+import type { Bot, NewBot, RunsOn } from '@shared/rest/bots'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { samePerson } from '@/models/scope'
@@ -17,6 +17,8 @@ import { needsComputer } from '../rules/pays'
 import { nameFix } from '../rules/draft'
 import { LOOKS, lookOf, type Look, nextUnused } from '../rules/facet'
 import { greetingOf } from '../rules/hello'
+import { runsOnFor } from '../rules/runsOn'
+import { RunsOnPicker, useRunsOnPlaces } from '../RunsOnPicker'
 
 type Refusal = { status?: number; code?: string | null; message: string }
 
@@ -38,13 +40,19 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
   // Gateway says that the plan can't pay for it.
   const [cantPay, setCantPay] = useState<string>()
   const [creating, setCreating] = useState(false)
+  const [picked, setPicked] = useState<RunsOn>()
+  const places = useRunsOnPlaces(owner)
+  const runsOn = runsOnFor(picked, places)
+  const local = runsOn === 'local'
 
   // Until the person picks: the first look that no bot of theirs has.
   const shown = look ?? nextUnused(bots.map(lookOf))
   const owned = owner === 'company'
   // The person's plan when it can pay. The budget only when they say so: here, or in the model picker.
-  const { pays, budget, missing } = useNewPays({ ...runs, owner, runsOn: 'cloud' })
-  const bot = { ...runs, pays, owner, runsOn: 'cloud', projects: [] as string[] } as const
+  const paid = useNewPays({ ...runs, owner, runsOn: 'cloud' })
+  // On this computer the agent runs on its own sign-in here: no budget pays for it.
+  const { pays, budget, missing } = local ? { pays: 'plan' as const, budget: paid.budget, missing: undefined } : paid
+  const bot = { ...runs, pays, owner, runsOn, projects: [] as string[] }
 
   const unpaid = cantPay ?? (asked ? missing : undefined)
 
@@ -60,7 +68,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
     setCantPay(undefined)
     if (wrong || !payer) return
     // A person's own bot is theirs alone until they share it. The company's is there for its people.
-    const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: payer, projects: [], audience: owned ? 'projects' : 'private' }
+    const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: payer, runsOn, projects: [], audience: owned ? 'projects' : 'private' }
     setCreating(true)
     const same = samePerson()
     let made: Bot
@@ -87,7 +95,8 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
       open
       onOpenChange={(open) => !open && !creating && close()}
       title={owned && !chooses ? `New bot for ${orgName}` : 'New bot'}
-      className="w-[min(420px,calc(100vw-32px))]"
+      // Wider with the choice of place, so that the model keeps its name beside it.
+      className={places.length > 1 ? 'w-[min(640px,calc(100vw-32px))]' : 'w-[min(420px,calc(100vw-32px))]'}
       end={
         chooses && (
           <Segmented
@@ -106,6 +115,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
         <div className="flex min-w-0 flex-1 items-center gap-2 phone:flex-wrap phone:justify-end">
           <div className="-ml-2 flex min-w-0 flex-1 phone:basis-full">
             <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => (setCantPay(undefined), setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) })))} />
+            <RunsOnPicker owner={owner} value={runsOn} onChange={(next) => (setPicked(next), setCantPay(undefined), setAsked(false))} />
           </div>
           <Button disabled={creating} onClick={close}>
             Cancel

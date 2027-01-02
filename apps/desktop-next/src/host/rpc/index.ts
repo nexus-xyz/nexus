@@ -1,4 +1,4 @@
-import type { HostStateApi, LocalApi, OwnMethod } from '@shared/contract'
+import type { BotsApi, HostStateApi, LocalApi, OwnMethod } from '@shared/contract'
 import { history, readDesktopData } from '../desktopData'
 import { goneFolder, localAgents, projectFolders, readFolder, searchMessages } from '../folder'
 import { answerStart, startRequests } from '../startRequests'
@@ -12,13 +12,15 @@ import { remoteHandlers } from './remote'
 import { secretsHandlers } from './secrets'
 import type { Handlers } from './types'
 
-const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
+const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi | keyof BotsApi> = {
   'host.state': (_params, { authState, local, cloudOff }) => ({ auth: authState(), local: local.view, gateway: gatewayUrl(), cloudOff: cloudOff() }),
+  'host.bots': (_params, { botNews }) => botNews(),
   'host.looked': ({ looks }, { cloudLooked }) => cloudLooked(looks),
   'local.retry': (_params, { local }) => local.start(),
   'local.opened': ({ session }, { sessionOpened }) => sessionOpened(session),
   'local.updateNow': (_params, { local }) => local.updateNow(),
   'local.search': ({ query }, { local }) => searchMessages((call, args) => local.v1(call, args), query),
+  'local.botTurns': ({ bot }, { bots }) => bots.turnsOf(bot),
   'local.agents': (_params, { local }) => localAgents((call, args) => local.v1(call, args)),
   'local.projectFolders': (_params, { local }) => projectFolders((call, args) => local.v1(call, args)),
   'local.desktopData': () => readDesktopData(),

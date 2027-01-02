@@ -19,7 +19,7 @@ export interface Access {
   orgName: string
   orgSlug: string
   userId: string
-  features: { bots?: boolean; botChatgpt?: boolean; botSetup?: boolean; agentSessionAudit?: boolean; apps?: boolean; actionRelay?: boolean }
+  features: { bots?: boolean; botChatgpt?: boolean; botSetup?: boolean; agentSessionAudit?: boolean; apps?: boolean; actionRelay?: boolean; localBotConversation?: boolean }
   teams: { id: string; name: string; slug: string; parentId: string; lead: boolean }[]
   can(permission: string): boolean
 }

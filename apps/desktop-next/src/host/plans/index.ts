@@ -80,9 +80,10 @@ export class Plans {
   }, new SignIns({
     account: () => accountFor(this.#shown.filter(({ agent, kept }) => agent === CLAUDE && kept === 'computer'), undefined, Date.now()).approval?.id,
     give: async (machine, account) => {
-      if (!this.#botsCould() || this.#barred(CLAUDE)) return false
+      if (!this.#botsCould() || this.#barred(CLAUDE)) return 'plans-off'
       const token = await this.#tools.keys.get(account)
-      return !!token && (await this.#tools.give(this.auth.gateway, machine, token))
+      if (!token) return 'no-token'
+      return (await this.#tools.give(this.auth.gateway, machine, token)) ? 'given' : 'not-kept'
     },
   }))
   #count = 0

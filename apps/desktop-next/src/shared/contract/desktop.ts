@@ -34,6 +34,8 @@ export interface NotifyPrefs {
   sessions: boolean
   /** Sessions that run elsewhere tell the same moments. */
   servers: boolean
+  /** The person's bots tell when they need the person or fail, as `needsYou` and `failed` say. */
+  bots: boolean
   needsYou: boolean
   finished: boolean
   failed: boolean
@@ -41,7 +43,7 @@ export interface NotifyPrefs {
   pull: 'untaken' | 'every' | 'off'
   /** No notification before this time, in ms since 1970. */
   pausedUntil: number | null
-  /** Sessions that tell nothing, except when they need the person. */
+  /** Sessions and bots that tell nothing, except when they need the person. */
   muted: string[]
 }
 export type PrefsChange = Partial<Omit<DesktopPrefs, 'notify' | 'updates'>> & { notify?: Partial<NotifyPrefs>; updates?: Partial<DesktopPrefs['updates']> }
