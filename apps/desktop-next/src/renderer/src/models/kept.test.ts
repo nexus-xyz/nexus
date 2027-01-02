@@ -288,6 +288,25 @@ describe('what this device keeps', () => {
   })
 })
 
+describe('incognito', () => {
+  it('writes no words of an incognito chat or session, and forgets what an earlier write left', async () => {
+    const one = await open()
+    one.type('home', 'kept before')
+    const incognito = await import('./incognito')
+    incognito.setIncognito(true)
+    one.type('home', 'typed in incognito')
+    one.type(incognito.CHAT_BOX, 'a private chat')
+    incognito.holdPrivate('s9')
+    one.type('s9', 'a private session')
+    one.type('s1', 'an ordinary session')
+    const written = [...disk.values()].join()
+    expect(written).not.toMatch(/kept before|in incognito|private/)
+    expect(written).toContain('an ordinary session')
+    // This window still has them, as typed.
+    expect(one.drafts.readDraft('home')).toBe('typed in incognito')
+  })
+})
+
 describe('the stash', () => {
   it('holds twenty, the newest first, and gives one back for what is typed', async () => {
     const { drafts } = await open()

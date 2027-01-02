@@ -7,6 +7,7 @@ import { useCopy, usePlaceChoice, localStart } from '@/models/copies'
 import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
 import { Chip, Composer, filesOf, StartBox, ownerAndName, OWN_NO_FILES, type ProjectFiles, sendBox, useFiles } from '@/features/composer'
 import { OpenEditor, ProjectChips } from '@/features/ide'
+import { backendOf, IncognitoHero, IncognitoNote, IncognitoPage, IncognitoToggle, SAYS, startChat, useOffer } from '@/features/incognito'
 import { Gauge, LowPlan, type Paying } from '@/features/gauge'
 import { LocalBanner, MissesInstalled } from '@/features/local-banner'
 import { NeedsAccount } from '@/features/needs-account'
@@ -243,6 +244,8 @@ export function Home({ project: asked }: { project?: string }) {
   const said = looks ? `Your message wasn't sent yet: your projects have loaded, and this session would now start in ${picked?.name ?? 'no project'}.` : waits || (!start.error && why && (why === cannot || nowhere)) ? why : undefined
   /** What to do next: a press that sends nothing draws the eye to it. */
   const steps = useRef<HTMLDivElement>(null)
+  // With no project in the cloud it is a chat, which the organization rules; elsewhere the session's engine says.
+  const secret = useOffer({ chat: inCloud, server: repo ? 'cloud' : (project?.server ?? 'local'), signedIn, own: !!own })
 
   const pick = (id: string) => {
     // "No project" on this computer needs its folder before the agent's choices can be read.
@@ -308,6 +311,8 @@ export function Home({ project: asked }: { project?: string }) {
       forgetChoices()
       return sent
     }
+    // An incognito chat in the cloud is kept in its own view only (features/incognito).
+    if (secret.on && inCloud) return (void startChat(words), true)
     const server = repo ? 'cloud' : (project?.server ?? 'local')
     const shows = start.data?.start
     const at = repo ? undefined : project && { id: project.id, server: project.server }
@@ -322,7 +327,7 @@ export function Home({ project: asked }: { project?: string }) {
         model: shows?.model.value,
         look: shows && { model: start.data!.choices.model.find(({ value }) => value === shows.model.value)?.name ?? (shows.model.value ? modelName(shows.model.value) : undefined), effort: start.data!.choices.effort.find(({ value }) => value === shows.effort.value)?.name },
       },
-      { way: 'project', project: at, repo, none, chosen, byPlan, login, notes: goes?.repository, personal, ...common },
+      { way: 'project', project: at, repo, none, chosen: secret.on ? { ...chosen, incognito: true } : chosen, byPlan, login, notes: goes?.repository, personal, ...common },
       { box: 'home', seen: { start: known, pay: unseen.current ? undefined : pay, said: refused instanceof NotSeen ? refused : undefined } },
     )
     if (at) keepLast(none ? NONE : at.id)
@@ -337,6 +342,8 @@ export function Home({ project: asked }: { project?: string }) {
     !cut && project && start.data
       ? { agent: start.data.start.agent.value, here: project.server === 'local' && start.data.start.where.value.kind === 'local', provider: providerOn(start.data.start.agent.value, pay) ?? start.data.start.provider.value, account: chosen.account?.id, model: start.data.start.model.value, checking: pay?.kind === 'reading' || pay?.kind === 'unknown' }
       : undefined
+  /** What runs it, for what incognito promises. */
+  const backend = backendOf({ cloud: toCloud, provider: paying?.provider })
   /** The same words, in the project's folder here. A start that waits for a plan is not sent then. */
   const here = byPlan && platform().has.localEngine && picked && <RunHere key={key} project={key} onPick={(id) => (answer(undefined), split ? choosePlace({ where: { kind: 'local' } }) : pick(id))} />
   // On a phone what keeps it from starting stands over the message box: it comes into sight when it is said.
@@ -365,18 +372,22 @@ export function Home({ project: asked }: { project?: string }) {
     <>
       <ArtBehind />
       <ProjectChips end={phone && <BackgroundButton />} />
-      <div className="scroll-y relative flex min-h-0 flex-1 flex-col">
+      <div className="scroll-y relative isolate flex min-h-0 flex-1 flex-col">
+        <IncognitoPage offered={secret.shown}>
+        {secret.shown && <div className="absolute top-3 right-4"><IncognitoToggle must={secret.must} /></div>}
         {/* The message box is in the middle of the window, a little above it as the eye likes: not it and the title together.
             It stays there: more lines, a word under it or a list go down from it and move nothing. */}
         <div className="h-[calc(45%-130px)] min-h-12 shrink-0 phone:hidden" />
         <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12 phone:grow phone:px-3 phone:pb-0">
           {/* At a cold start the page is there at once: the mark turns until the sidebar's lists are in. */}
+          {secret.on ? <IncognitoHero backend={backend} chat={inCloud} /> : (
           <div data-title className="flex flex-col phone:grow phone:justify-center phone:py-6">
           <Turning turn={loading ? 'animate-spin' : ''} className="self-center text-foreground"><LogoMark className="size-8" /></Turning>
           <h1 className="mt-2 mb-5 text-center text-lg text-foreground phone:mb-0">What should we build?</h1>
           </div>
+          )}
           <StartBox>
-          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => ((unsure || waits) && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} brief="Build anything" onSend={send} where={
+          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => ((unsure || waits) && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={secret.on ? SAYS.ask : PLACEHOLDER} brief={secret.on ? SAYS.ask : 'Build anything'} onSend={send} where={
             <>
               <ProjectChip project={group ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
               {!phone && rest}
@@ -385,6 +396,7 @@ export function Home({ project: asked }: { project?: string }) {
             {!cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </StartBox>
+          {secret.on && <IncognitoNote backend={backend} />}
           <div ref={steps} className="phone:order-1 phone:scroll-mb-40 phone:pb-1">
           <div data-step className="rounded-lg empty:hidden">
           {missing && <Suspense><MissingCopy key={key} project={key} cloud={() => choosePlace({ where: { kind: 'cloud' } })} /></Suspense>}
@@ -434,9 +446,9 @@ export function Home({ project: asked }: { project?: string }) {
             <MissesInstalled />
           </Pills>
           <Slot name="home.below" />
-          <Recents />
-          <Starters inProject={!none} />
+          {!secret.on && <><Recents /><Starters inProject={!none} /></>}
         </div>
+        </IncognitoPage>
       </div>
       {!phone && <BackgroundButton />}
     </>

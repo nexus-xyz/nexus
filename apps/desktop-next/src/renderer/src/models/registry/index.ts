@@ -198,6 +198,8 @@ export interface Slots {
   'person.menu': object
   /** On the person menu's button, its top right corner: a dot that asks for a look. */
   'person.mark': object
+  /** Above the sessions in the sidebar's Work list: what is open but not listed, such as an incognito chat. */
+  'sidebar.top': object
 }
 export interface SlotEntry<Name extends keyof Slots = keyof Slots> {
   id: string

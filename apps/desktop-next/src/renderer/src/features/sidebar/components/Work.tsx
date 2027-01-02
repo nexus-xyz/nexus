@@ -6,6 +6,7 @@ import { CloudNotYet } from '@/features/safety'
 import { Following } from '@/features/team'
 import { useAccess } from '@/models/access'
 import { commands, part } from '@/models/registry'
+import { Slot } from '@/models/registry/Slot'
 import { findSessions, holdSidebar, isListed, retryLists, useHasSaved, useLists, useSidebar, viewOf } from '@/models/sessions'
 import { useNexusThere } from '@/models/nexusState'
 import { platform } from '@/services/platform'
@@ -47,6 +48,7 @@ export function Work() {
       }
       foot={<Foot />}
     >
+      <Slot name="sidebar.top" />
       <List />
     </RailList>
   )

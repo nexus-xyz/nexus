@@ -49,6 +49,7 @@ const SETTINGS: Record<string, (value: unknown) => boolean> = {
   'webSearch.model': (value) => typeof value === 'string',
   'webSearch.domains': domainRule,
   'webSearch.requireZdr': flag,
+  incognito: oneOf('allowed', 'required', 'off'),
   'artifacts.external': oneOf('off', 'named', 'public'),
   'artifacts.external.who': oneOf('everyone', 'admins'),
   'artifacts.external.code': flag,
@@ -88,7 +89,7 @@ export default {
     const page = Object.assign(part(world, 'company', company), body)
     return Object.assign(page, { shown: page.public })
   },
-  'GET /v1/orgs/settings': ({ world }) => part(world, 'orgSettings', settings),
+  'GET /v1/orgs/settings': ({ world }) => part(world, 'orgSettings', () => ({ ...settings(), ...(world.incognito && { incognito: 'allowed' }) })),
   'PUT /v1/orgs/settings': ({ world, body }) => {
     const input = body as Record<string, unknown>
     for (const [name, value] of Object.entries(input)) {

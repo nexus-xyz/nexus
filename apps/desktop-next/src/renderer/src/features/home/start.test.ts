@@ -204,6 +204,10 @@ it('drops the model, effort and permissions of the agent before', () => {
   expect(Object.keys(changed({ effort: 'high' }, { effort: undefined }))).toEqual(['effort'])
 })
 
+it('an incognito start asks the server for one', () => {
+  expect(wishOf({ incognito: true, plan: 'pln_1', model: 'm' })).toEqual({ incognito: true, model: 'm' })
+})
+
 it('names the account of one start with its agent, and drops it with the agent or the place', () => {
   const picked = { model: 'opus', account: { agent: 'claude', id: '' } }
   expect(wishOf(picked)).toEqual({ model: 'opus', agent: 'claude', planAccount: '' })

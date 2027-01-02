@@ -181,6 +181,7 @@
   --color-sidebar-fade: var(--color-sidebar); /* the rows at the card's foot go under it */
   --color-sheet: var(--color-background); /* the card itself */
   --color-composer: var(--color-surface);
+  --color-incognito: light-dark(#e9e9ec, #0b0b0c); /* the page of an incognito chat: a step darker than the ground */
   --color-tray: light-dark(#f6f6f8, #171719); /* under the message box: a step from it and from the page */
   --color-stop: light-dark(#dc4446, #e0504f); /* stops an agent: under a white square, in both themes */
   --color-cover: var(--color-background); /* hides the text that scrolls under it, or that it lies on */
@@ -325,6 +326,11 @@
   --toast-move: 400ms ease;
   --toast-out: 200ms ease-out;
   --toast-from: 100%; /* how far below its place a notice begins */
+  --wipe: 480ms cubic-bezier(0.32, 0.72, 0, 1); /* incognito on: the page fills from its button */
+  --wipe-out: 340ms cubic-bezier(0.4, 0, 0.2, 1);
+  --cross: 150ms cubic-bezier(0.4, 0, 0.2, 1); /* incognito by its shortcut: one short fade, nothing travels */
+  --enter: 260ms cubic-bezier(0.32, 0.72, 0, 1); /* what incognito brings with it, one after the other */
+  --leave: 150ms cubic-bezier(0.4, 0, 1, 1);
 
   /* A soft spring that does not go past its end: text that swings is hard to read. */
   --spring: linear(0, 0.062 5%, 0.192 10%, 0.338 15%, 0.477 20%, 0.596 25%, 0.694 30%, 0.785 36%, 0.86 43%, 0.911 50%, 0.955 60%, 0.979 70%, 0.991 80%, 0.997 90%, 1);
@@ -357,6 +363,11 @@
     --toast-move: 0ms linear;
     --toast-out: 60ms linear;
     --toast-from: 0px;
+    --wipe: 0ms linear;
+    --wipe-out: 0ms linear;
+    --cross: 0ms linear;
+    --enter: 0ms linear;
+    --leave: 0ms linear;
     --rise: 0px;
     --sheet-travel: 0px;
     --sheet-seen: 0;

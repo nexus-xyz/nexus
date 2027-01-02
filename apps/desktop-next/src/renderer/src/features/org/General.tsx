@@ -9,6 +9,7 @@ import { Button, Input, Select, Switch } from '@/ui'
 import type { OrgSettings } from '@shared/rest/org'
 import { Company, MemberChoices } from './Company'
 import { Identity } from './Identity'
+import { IncognitoPolicy } from './Incognito'
 import { SyncedSessions } from './SyncedSessions'
 
 const ACCESS = [{ value: 'public', label: 'Anyone with the link' }, { value: 'named', label: 'Specific people' }, { value: 'off', label: 'No one outside' }]
@@ -123,6 +124,7 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
           <div className="w-20"><Input aria-label="Days to keep sessions with no project" inputMode="numeric" value={days} aria-invalid={days !== '' && !valid} onChange={(e) => setDays(e.target.value)} /></div>
           <SaveButton changed={days !== '' && Number(days) !== s.retentionDays} disabled={!valid} onClick={() => ask(`Keep sessions with no project for ${days} days?`, 'chatRetentionDays', Number(days), "Older messages are deleted for everyone and can't be recovered.")} />
         </Row>
+        <IncognitoPolicy settings={s} lock={lock} />
         <Toggle label="Allow personal plans" hint="Agents can run on a person's own plan. Nexus shows the usage, but model policies and budgets don't apply." name="agentSubscriptions" value={s.agentSubscriptions} lock={lock} anchor="personal-plans" />
         {s.searchEngine ? (
           <>

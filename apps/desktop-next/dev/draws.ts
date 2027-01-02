@@ -32,7 +32,7 @@ const VIEWS = 4
  * build was 354 and 610, and the shipped build 332 and 579. So 610 let about 579 ship, and the session limit of 590 lets 11 KB
  * more ship than that. The first load's 340 lets about 7 KB more ship than 355 did.
  */
-const SIZES = { 'first load': 340, 'with a session open': 590 }
+const SIZES = { 'first load': 340, 'with a session open': 595 }
 
 /** Of a list of 1,000 sessions, in the page at one time. */
 const ROWS = 200

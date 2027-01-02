@@ -1,6 +1,7 @@
 import { filesOf, moveFiles, upload, uploadAgain } from '@/features/composer'
 import { renameDraft } from '@/models/drafts'
 import { handOver } from '@/models/ide'
+import { holdPrivate } from '@/models/incognito'
 import { flushKept } from '@/models/kept'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
@@ -82,6 +83,8 @@ async function go(id: string, same_: boolean) {
   }
   const arrive = (session: string, start: StartArgs) => {
     if (!same() || !startNow(id)) return
+    // Nothing of an incognito session is written on this device (models/incognito.ts).
+    if (spec.way === 'project' && spec.chosen.incognito) holdPrivate(session)
     keepStart(session, start)
     moveFiles(startFiles(id), startFiles(session))
     // Until its agent runs they can be needed once more: the start can fail.

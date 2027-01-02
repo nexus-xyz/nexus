@@ -17,6 +17,7 @@ That app gets no more releases. It keeps its settings in a folder named `nexus-d
 - The app also talks to servers to do its work: to sign you in, run models and check for updates.
   Those calls are listed under [Network traffic the app needs](#network-traffic-the-app-needs).
 - The older app can send usage data, but only after you turn it on. See [Usage data (older app)](#usage-data-older-app).
+- An incognito session or chat keeps nothing after it closes. See [Incognito](#incognito).
 
 ## Who is responsible
 
@@ -238,13 +239,13 @@ These calls are how the app works. They are not usage data, and the usage data s
 | Update channel check | `api.nexus.inc` | With an update check, when you are signed in to Nexus Cloud | Your account token, to ask which update channel your account may use | Sign out, or turn off automatic updates |
 | Sign-in | The Nexus Gateway | When you sign in | Your computer's name, so you can tell your devices apart | Only used if you sign in |
 | Nexus Cloud | The Nexus Gateway | When you use Cloud | What the feature needs: your chat messages, attachments, and coding-session prompts and code when a run is billed through Cloud | Use your own subscription, key or model instead |
-| Shared memory in a cloud session | Your cloud machine, through the Nexus Gateway's relay | When you start a cloud session while shared memory is on | A read-only copy of your shared notes and the repository's notes: at most 100 notes and 32 KiB of text. Never your personal notes. The machine keeps the copy until you archive the session, which deletes the machine | Turn off shared memory, or set the project's Memory to Off |
+| Shared memory in a cloud session | Your cloud machine, through the Nexus Gateway's relay | When you start a cloud session while shared memory is on | A read-only copy of your shared notes and the repository's notes: at most 100 notes and 32 KiB of text. Never your personal notes. The machine keeps the copy until you archive the session, which deletes the machine | Turn off shared memory, or set the project's Memory to Off. An incognito session gets none |
 | Cloud machine setup | Your cloud machine, through the Nexus Gateway's relay | When a cloud session or your bot's run starts on your Claude plan, and when its machine wakes. Only in the cases under [Cloud machine setup](#cloud-machine-setup). The older app: each time it connects to one of your cloud machines | Your Claude plan sign-in token, and the app's own setup for the agents. The older app also sends your GitHub token, your git name and email, and your own agent instructions and skills | Disconnect your Claude plan, or run the session on something else. In the older app, turn off Settings › Cloud › "Your instructions and skills" for those files |
 | Coding session start and end | The Nexus Gateway | When a coding session starts and ends, while you are signed in | The agent, how the run is billed, the model, and when it started and ended | Sign out |
-| Session sync and phone commands | The Nexus Gateway | While you are signed in. A device takes part only after you turn on Remote control on it | Your coding sessions. Nexus servers store your synced sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it. Your organization can turn on end-to-end encryption, and then Nexus servers can't read them at all: each computer encrypts its sessions, and only the devices it trusts get the keys. Also sent: session IDs, sizes, times, your computer's name and what it can do | Do not turn on Remote control on a device, or sign out on it to withdraw. Your organization's policy can turn sync off |
+| Session sync and phone commands | The Nexus Gateway | While you are signed in. A device takes part only after you turn on Remote control on it | Your coding sessions. Nexus servers store your synced sessions, encrypted at rest and in transit, so any device you sign in on can show and control them. Nexus staff can't read them except to keep the service running or when the law requires it. Your organization can turn on end-to-end encryption, and then Nexus servers can't read them at all: each computer encrypts its sessions, and only the devices it trusts get the keys. Also sent: session IDs, sizes, times, your computer's name and what it can do | Do not turn on Remote control on a device, or sign out on it to withdraw. Your organization's policy can turn sync off. An incognito session never syncs |
 | Presence | The Nexus Gateway | About every 30 seconds while a window is open and visible in a company organization | Whether you are chatting or idle | Turn off "Show when I'm online" in the Nexus web app's settings. You then appear offline, and we keep no time for you |
 | Coding agents | The agent's own provider, for example Anthropic or OpenAI | When you run Claude Code or Codex | What the agent sends. That is between you and the provider, under their terms | Do not run the agent |
-| Agent usage counts | The Nexus Gateway | When Claude Code or Codex runs on your own subscription while you are signed in | The agent's own usage export: token counts and timings. The app turns off its prompt and tool content | For Claude Code, set `NEXUS_CLAUDE_NO_USAGE=1`. Codex has no switch yet |
+| Agent usage counts | The Nexus Gateway | When Claude Code or Codex runs on your own subscription while you are signed in | The agent's own usage export: token counts and timings. The app turns off its prompt and tool content | For Claude Code, set `NEXUS_CLAUDE_NO_USAGE=1`. Codex has no switch yet. An incognito session sends none |
 | Assistant | The assistant service you set up | Only if you set an assistant service in Settings or with `NEXUS_AGENTS_API_URL`. Off by default | Your assistant chats and memory, and your password manager's index: login names, sites and a hint of at most four characters. Never a password or a card number | Leave the assistant service unset |
 | Dictation and voice | AssemblyAI, a speech-to-text provider | Only while you dictate or are on a voice call | Your microphone audio | Do not use dictation or voice |
 | Images in messages | The image's own server | When a message with an image is shown | A request for the image. Your IP address is visible to that server | No |
@@ -300,6 +301,37 @@ Do not import such a file from your instructions: earlier versions of the older 
 At most 2 MiB goes in all.
 A Claude plan sign-in that the app keeps for a cloud session goes in a separate call.
 The app seals it to the machine's own key, so the Gateway cannot read it.
+
+## Incognito
+
+An incognito session or chat keeps nothing after you close it.
+Start one with the incognito switch at the top right, or press ⇧⌘P.
+
+On this computer, an incognito coding session:
+
+- does not sync, so no other device and no Nexus server gets it;
+- reads and writes no shared memory, and gets no project notes from the cloud;
+- sends no agent usage counts and no usage data about it;
+- gets no title from a model, and keeps no draft;
+- is deleted when you close it. The app overwrites its rows in the session store. If the app stops first, the next
+  start deletes it.
+
+While it is open, it is in the app's session store on this computer, as any session is.
+It cannot be forked, handed off or given subsessions.
+When its agent stops, it cannot go on: start a new one.
+Coding session start and end still go to the Nexus Gateway while you are signed in, without your messages or code.
+
+What each way of running a model keeps:
+
+| How the model runs | What the agent keeps | What leaves this computer |
+| --- | --- | --- |
+| A local model through OpenCode | Nothing: its sessions go in a temporary folder that the app deletes | Nothing |
+| Your own key | Claude Code and Codex keep no session history | Your prompts go to the model's provider, under its terms |
+| Your own subscription | Claude Code runs with `--no-session-persistence` and no prompt history. Codex runs with its history off and an ephemeral thread | Your prompts go to Anthropic or OpenAI, under their terms. No usage counts go to Nexus |
+| Nexus Cloud | Nothing | The coding run or chat goes through the Nexus Gateway, which does not store an incognito chat. The model's host can keep requests by its own terms. For a Nexus Cloud chat, the app offers only models whose host keeps no requests |
+
+OpenCode on its own sign-in keeps its sessions where that sign-in is, so the app does not run it incognito.
+Other agents keep their own history, so the app does not run them incognito.
 
 ## Questions
 
