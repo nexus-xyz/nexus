@@ -188,11 +188,8 @@ impl Workbench {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_ENABLE)?;
         self.check_plan_mutation(&record, "turn schedules on")?;
-        let schedule = self
-            .schedule_in_scope(id)
-            .ok()
-            .filter(|schedule| schedule.project_id == record.summary.project_id)
-            .ok_or_else(|| OrchError::new(OrchCode::BadInput, "No such schedule on this project."))?;
+        // The card waits in the caller's session: the person answers it once they see it.
+        let schedule = self.caller_schedule(&record, id)?;
         if schedule.enabled {
             return Ok(json!({"schedule_id": id, "status": "enabled", "next_run_at": schedule.next_run_at}));
         }

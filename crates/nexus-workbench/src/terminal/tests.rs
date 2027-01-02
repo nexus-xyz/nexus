@@ -163,6 +163,46 @@ fn terminal_ownership_and_account_boundaries_are_enforced() {
     assert_eq!(entry.info().status, "cancelled");
 }
 
+/// A command of the organization the person switched away from, with its sign-in kept for its runs.
+fn command_left_behind() -> (Terminals, Arc<Execution>) {
+    let terminals = test_terminals("org-a", &["thread"]);
+    terminals.context("org-a", Some("ada-a".into()));
+    let args = json!({"command":"echo hello","request_id":"one"});
+    let entry = terminals
+        .stage("org-a", "thread", PathBuf::from("/unused"), &args)
+        .expect("stage fixture execution");
+    terminals.context_with("org-b", Some("ada-b".into()), vec![("org-a".into(), "ada-a".into())]);
+    (terminals, entry)
+}
+
+#[test]
+fn a_command_goes_on_when_the_same_person_switches_organization() {
+    let (terminals, entry) = command_left_behind();
+    let found = terminals
+        .find("org-a", "thread", &entry.info().id)
+        .expect("its session still reaches it");
+    assert!(Arc::ptr_eq(&found, &entry));
+    assert_ne!(entry.info().status, "cancelled");
+}
+
+#[test]
+fn a_run_of_the_organization_left_starts_commands_on_its_own_sign_in() {
+    let (terminals, _) = command_left_behind();
+    let args = json!({"command":"echo again","request_id":"two"});
+    let entry = terminals
+        .stage("org-a", "thread", PathBuf::from("/unused"), &args)
+        .expect("stage in the organization left");
+    assert_eq!(entry.identity.as_deref(), Some("ada-a"));
+}
+
+#[test]
+fn a_command_of_the_organization_left_stops_when_its_sign_in_goes() {
+    let (terminals, entry) = command_left_behind();
+    terminals.context_with("org-b", Some("bea-b".into()), Vec::new());
+    assert!(terminals.find("org-a", "thread", &entry.info().id).is_err());
+    assert_eq!(entry.info().status, "cancelled");
+}
+
 #[test]
 fn a_marked_command_carries_the_commit_trailer_hook_and_never_the_apps_secrets() {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};

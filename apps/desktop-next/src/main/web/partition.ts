@@ -11,9 +11,10 @@ let refused: (contents: Electron.WebContents, name: string) => void = () => {}
 /** A page wanted to download something. */
 export const onDownload = (listener: typeof refused) => (refused = listener)
 
-export function websites(): Session {
+/** `who`: the scope whose store it is. A session's Browser keeps the one it began in, also after a switch of organization. */
+export function websites(who: string | null = person()): Session {
   // The scope has an email address in it, and the name is a folder on the disk.
-  const name = `persist:web-${createHash('sha256').update(person() ?? 'nobody').digest('hex').slice(0, 32)}`
+  const name = `persist:web-${createHash('sha256').update(who ?? 'nobody').digest('hex').slice(0, 32)}`
   const own = session.fromPartition(name)
   if (ready.has(name)) return own
   ready.add(name)

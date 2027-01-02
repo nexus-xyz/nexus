@@ -38,7 +38,12 @@ export function samePerson(): () => boolean {
 
 /** `first`: the app only learned now who the person is. What they opened meanwhile is theirs. `moved`: it is the same
  *  person, in another organization. */
+let lastMoved = false
+/** The last reset was the same person going to another organization of theirs: the shell around the views stays. */
+export const lastWasMove = () => lastMoved
+
 export function resetScope(first = false, moved = false) {
+  lastMoved = moved
   if (!first) usePerson.setState(++person, true)
   for (const reset of resets) reset(first, moved)
   // What is on the screen stays there at the first one, and asks again. Before, nobody could get an answer.

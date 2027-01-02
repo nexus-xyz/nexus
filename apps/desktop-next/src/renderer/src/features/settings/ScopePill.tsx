@@ -1,9 +1,9 @@
 import { ChevronDown, UserRound } from 'lucide-react'
-import { type ReactElement, useState } from 'react'
-import { OrgMenuContent } from '@/features/org-menu'
+import { type ReactElement, Suspense, useState } from 'react'
+import { OrgRows } from '@/features/org-menu'
 import { useSignedIn } from '@/models/account'
 import { useMovingTo, useOrgs } from '@/models/orgs'
-import { Avatar, Icon, Menu, MenuTrigger, Segmented, type SegmentedOption, Spinner } from '@/ui'
+import { Avatar, Icon, Menu, MenuContent, MenuTrigger, Segmented, type SegmentedOption, Spinner } from '@/ui'
 import type { Scope } from './rows'
 
 interface Props {
@@ -32,7 +32,12 @@ export function ScopePill({ scope, onChange, name, personal, has }: Props) {
   const menu = (trigger: ReactElement) => (
     <Menu open={open} onOpenChange={(next) => setOpen(next && !moving)}>
       <MenuTrigger asChild>{trigger}</MenuTrigger>
-      <OrgMenuContent />
+      {/* Every organization that the person can go to, with their role there. */}
+      <MenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height)! max-w-80 min-w-64">
+        <Suspense fallback={null}>
+          <OrgRows roles />
+        </Suspense>
+      </MenuContent>
     </Menu>
   )
   const org: SegmentedOption<Scope> = !several

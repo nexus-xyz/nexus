@@ -198,7 +198,9 @@ async fn change(
         let changed = record.summary.agent != target.expected_agent
             || record.summary.provider.is_some()
             || (back.is_some() && record.summary.dormant())
-            || !workbench.in_scope(&record.scope);
+            // A session of an organization the person switched away from gets its agent back there too: the change
+            // is this computer's, and its next run starts on that organization's kept sign-in.
+            || !crate::sign_ins::in_run_scope(workbench, &record.scope);
         if changed || !store.keeps_plan_back()? {
             return Err("The session changed. Try again.".into());
         }

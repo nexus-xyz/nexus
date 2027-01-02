@@ -167,6 +167,8 @@ export function browserPlatform(): Platform {
     'local.retry': () => {},
     'local.opened': () => {},
     'local.updateNow': () => {},
+    // The pictures of agents at work in another organization (dev/shots/account.ts) set them.
+    'local.liveRuns': async () => (FAKE && (globalThis as { liveRuns?: Record<string, number> }).liveRuns) || {},
     'local.agents': async () => (FAKE ? [{ agent: 'claude', installed: true, version: '2.1.0' }] : []),
     'local.projectFolders': async () => ({}),
     'local.botTurns': async () => null,
@@ -212,6 +214,8 @@ export function browserPlatform(): Platform {
     },
     'auth.switchOrg': async ({ org, to }) => {
       if (FAKE) {
+        // The pictures of a switch on its way (dev/shots/account.ts) hold it.
+        if ((globalThis as { holdSwitch?: boolean }).holdSwitch) return new Promise<never>(() => {})
         await gateway.post('/v1/orgs/switch', { org })
         return emit('auth.state', await loadAuth())
       }

@@ -65,6 +65,8 @@ struct FakeDesktop(
     Mutex<Option<OwnerGate>>,
     Mutex<Option<OwnerGate>>,
     Mutex<&'static str>,
+    /// The sign-in kept for the runs of an organization the person switched away from: its scope and owner.
+    Mutex<Option<(&'static str, LocalScope)>>,
 );
 
 struct OwnerGate {
@@ -99,6 +101,15 @@ impl FakeDesktop {
     }
 }
 
+impl crate::sign_ins::KeptSignIns for FakeDesktop {
+    fn with_kept_local_acp_owner(&self, scope: &str, f: &mut dyn FnMut(LocalScope)) -> Result<()> {
+        let kept = *self.4.lock().expect("fake kept sign-in");
+        let (_, owner) = kept.filter(|(of, _)| *of == scope).ok_or("No sign-in kept")?;
+        f(owner);
+        Ok(())
+    }
+}
+
 impl Host for FakeDesktop {
     fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
         self.with_owner_after(&self.1, f)
@@ -106,6 +117,10 @@ impl Host for FakeDesktop {
 
     fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
         self.with_owner_after(&self.2, publish)
+    }
+
+    fn kept_sign_ins(&self) -> Option<&dyn crate::sign_ins::KeptSignIns> {
+        Some(self)
     }
 
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
@@ -161,6 +176,7 @@ impl Fixture {
                 Mutex::new(None),
                 Mutex::new(None),
                 Mutex::new(SCOPE),
+                Mutex::new(None),
             )),
             owner,
             id: ProfileId::generate(),
@@ -983,6 +999,79 @@ pub async fn runtime_rejects_approval_when_stdout_closes_before_the_peer_exits()
     );
 }
 
+/// The person switched to another organization: the run goes on under the sign-in kept for it, and records what its
+/// agent says.
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_goes_on_under_the_sign_in_kept_for_it() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb).await;
+    ready(&mut process).await;
+    process
+        .prompt("late-approval".into())
+        .expect("queue late-output fixture");
+    ask(&mut process).await;
+
+    *fixture.host.4.lock().expect("keep the sign-in") = Some((SCOPE, fixture.owner));
+    *fixture.host.3.lock().expect("switch organization") = "offline|elsewhere";
+    std::fs::write(fixture.dir.path().join("release-output"), "").expect("release late output");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!process.is_finished(), "the run ended with the switch");
+
+    // The person comes back: the run recorded what its agent asked while they were away.
+    *fixture.host.3.lock().expect("come back") = SCOPE;
+    let approvals = || {
+        let saved = wb
+            .custom_acp_history()
+            .events(process.id())
+            .expect("read the run's history");
+        saved
+            .iter()
+            .filter(|row| {
+                matches!(&row.body, CustomEventBody::Event(event)
+                if matches!(event.as_ref(), WbEvent::Approval { .. }))
+            })
+            .count()
+    };
+    let recorded = timeout(Duration::from_secs(5), async {
+        while approvals() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(recorded.is_ok(), "the run did not record its agent's request");
+    process.stop().await.expect("stop the fixture peer");
+    wb.drain_local_acp().await;
+}
+
+/// A sign-in kept for another person's runs does not let this run go on.
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_stops_under_a_sign_in_kept_for_someone_else() {
+    let fixture = Fixture::new();
+    fixture.approve(false);
+    let wb = fixture.workbench();
+    let mut process = fixture.fresh(&wb).await;
+    ready(&mut process).await;
+    process
+        .prompt("late-approval".into())
+        .expect("queue late-output fixture");
+    ask(&mut process).await;
+
+    let someone = LocalScope {
+        user: Uuid::new_v4(),
+        installation: fixture.owner.installation,
+    };
+    *fixture.host.4.lock().expect("keep another sign-in") = Some((SCOPE, someone));
+    *fixture.host.0.lock().expect("withdraw the fixture owner") = None;
+    std::fs::write(fixture.dir.path().join("release-output"), "").expect("release late output");
+    timeout(Duration::from_secs(5), process.wait())
+        .await
+        .expect("bounded cleanup")
+        .expect("the owner check stops the turn without a launch error");
+    wb.drain_local_acp().await;
+}
+
 #[runtime_test(flavor = "current_thread")]
 pub async fn runtime_stops_when_late_output_meets_a_withdrawn_owner() {
     let fixture = Fixture::new();
@@ -1778,6 +1867,8 @@ macro_rules! local_acp_runtime_tests {
             runtime_reports_startup_exit_without_child_stderr,
             runtime_reopens_expired_approvals_after_signout_or_shutdown,
             runtime_rejects_approval_when_stdout_closes_before_the_peer_exits,
+            runtime_goes_on_under_the_sign_in_kept_for_it,
+            runtime_stops_under_a_sign_in_kept_for_someone_else,
             runtime_stops_when_late_output_meets_a_withdrawn_owner,
             runtime_keeps_genuine_store_failures_visible,
             runtime_keeps_final_unterminated_text_without_accepting_final_approvals,

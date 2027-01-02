@@ -66,10 +66,10 @@ const hooks: Hooks = {
  * A new tab has no address to keep, and a sign-in's address is good for one go. On the way out the pages close by
  * themselves, and what is kept stays.
  */
-function keepPages({ session, tabs, active }: Browser, last = false) {
+function keepPages({ session, tabs, active, who }: Browser, last = false) {
   if (quitting() && !last) return
   const pages = tabs.filter(({ url, person }) => url && !person)
-  savePages(session, pages.length ? { urls: pages.map(({ url }) => url), active: Math.max(0, active ? pages.indexOf(active) : 0) } : undefined)
+  savePages(session, pages.length ? { urls: pages.map(({ url }) => url), active: Math.max(0, active ? pages.indexOf(active) : 0) } : undefined, who)
 }
 
 function open(session: string): One {
@@ -335,6 +335,11 @@ export function startBrowsers() {
   const deleted = new Deleted()
   onNews((news) =>
     deleted.read(news, person()).forEach((session) => {
+      // Only a list of its own organization says that a session is gone. Right after a switch to another organization of
+      // the person's, the engine's list is still that of the one left, whole, and then the new one's, which does not
+      // have the session: its Browser stays for the way back.
+      const one = all.get(session)
+      if (one && one.browser.who !== person()) return
       savePages(session, undefined)
       end(session)
     }),

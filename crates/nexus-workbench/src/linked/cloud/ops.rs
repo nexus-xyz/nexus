@@ -106,10 +106,10 @@ impl CloudView {
 }
 
 impl Workbench {
-    fn sessions(&self) -> Result<std::sync::Arc<dyn CloudSessions>, OrchError> {
-        self.inner
-            .host
-            .cloud_sessions()
+    /// Gateway's session routes for the cloud children of `parent`, with the sign-in of the parent's own organization,
+    /// which may not be the one shown ([`crate::sign_ins::cloud_sessions_in`]).
+    fn sessions(&self, parent: &ThreadRecord) -> Result<std::sync::Arc<dyn CloudSessions>, OrchError> {
+        crate::sign_ins::cloud_sessions_in(self, parent.scope.scope())
             .ok_or_else(|| OrchError::new(OrchCode::Failed, NO_CLOUD))
     }
 
@@ -182,7 +182,7 @@ impl Workbench {
         if text.starts_with(RESULTS_HEADER) {
             return refuse(OrchCode::BadInput, FORGED);
         }
-        let sessions = self.sessions()?;
+        let sessions = self.sessions(&parent)?;
         let (id, read) = (child.id.clone(), child.delivered_seq);
         // Read before the send: after it, the last turn can be the answer already. A failed read stops no message.
         let view = self.cloud_view(sessions.as_ref(), child).await.ok();
@@ -205,7 +205,7 @@ impl Workbench {
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
         self.allow_nexus(&parent, child.agent)?;
-        let sessions = self.sessions()?;
+        let sessions = self.sessions(&parent)?;
         let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
         let parent = self.orchestrating_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
@@ -249,7 +249,7 @@ impl Workbench {
         if cloud.is_empty() {
             return Ok(children);
         }
-        let sessions = self.sessions()?;
+        let sessions = self.sessions(&self.orchestrating_parent(parent_id)?)?;
         for child in cloud {
             let view = self.cloud_view(sessions.as_ref(), child).await?;
             children.sessions.push(ChildInfo {
@@ -311,7 +311,7 @@ impl Workbench {
             None => !self.reader().children(parent_id)?.is_empty(),
         };
         let deadline = tokio::time::Instant::now() + wait.timeout;
-        let cloud_wait = self.cloud_wait(parent_id, &cloud_ids, wait.mode, deadline);
+        let cloud_wait = self.cloud_wait(&parent, &cloud_ids, wait.mode, deadline);
         if !has_local {
             // A wait of its own, so a newer wait replaces it and its answer has a receipt to confirm.
             let (guard, _) = self.open_slot(parent_id, self.run_of(parent_id), cloud_ids.clone());
@@ -364,12 +364,13 @@ impl Workbench {
     /// answer's receipt confirms them.
     async fn cloud_wait(
         &self,
-        parent_id: &str,
+        parent: &ThreadRecord,
         ids: &[String],
         mode: WaitMode,
         deadline: tokio::time::Instant,
     ) -> Result<(Vec<(SessionResult, bool)>, Vec<Running>), OrchError> {
-        let sessions = self.sessions()?;
+        let parent_id = parent.summary.id.as_str();
+        let sessions = self.sessions(parent)?;
         loop {
             let mut results = Vec::new();
             let mut running = Vec::new();

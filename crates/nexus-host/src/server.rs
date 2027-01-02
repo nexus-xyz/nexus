@@ -1090,8 +1090,18 @@ impl Server {
     }
 
     /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
-    /// before stay. A new account ends the session sync, which goes on once an app hands its device key over again.
-    pub(crate) fn sign_in_account(&self, gateway: &str, token: &str, org: &str) -> Result<(), String> {
+    /// before stay. Another person's account ends the session sync, which goes on once an app hands its device key over
+    /// again.
+    ///
+    /// `same_person`: the sign-in before is the same person's, so the runs started on it go on with their tools while
+    /// it waits in the background ([`crate::gateway::HeadlessHost::sign_in_keeping`]), and session sync goes on.
+    pub(crate) fn sign_in_account(
+        &self,
+        gateway: &str,
+        token: &str,
+        org: &str,
+        same_person: bool,
+    ) -> Result<(), String> {
         let host = self.own_service()?;
         let body = SignInBody {
             gateway: gateway.into(),
@@ -1103,11 +1113,18 @@ impl Server {
             branch_prefix: None,
         };
         host.own_account().apply_from_app(|| {
-            let changed = self.apply_account(host, &body)?;
-            if changed {
+            // The device key is this computer's at the Gateway, for the person (their devices are theirs at Gateway, in
+            // every organization): the same person keeps syncing with it at once, each organization with its own sign-in
+            // (`LocalSync::current`). Another person, or another Gateway, syncs nothing until the app hands its key over.
+            let same_gateway = host.gateway() == gateway.trim_end_matches('/');
+            let changed = self.apply_account_keeping(host, &body, same_person)?;
+            if changed && !(same_person && same_gateway) {
                 host.local_sync().set_device(None);
             }
-            self.api.workbench().set_scope(&body.scope);
+            let workbench = self.api.workbench();
+            workbench.set_scope(&body.scope);
+            // A sign-in kept for no run goes at once.
+            nexus_workbench::sign_ins::release(workbench);
             self.begin_work();
             Ok(())
         })
@@ -1244,6 +1261,17 @@ impl Server {
 
     /// Puts the account of `body` in place. True: it is another one than before.
     fn apply_account(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<bool, String> {
+        self.apply_account_keeping(host, body, false)
+    }
+
+    /// [`Server::apply_account`]; `same_person` keeps the sign-in before for its runs
+    /// ([`crate::gateway::HeadlessHost::sign_in_keeping`]).
+    fn apply_account_keeping(
+        &self,
+        host: &crate::gateway::HeadlessHost,
+        body: &SignInBody,
+        same_person: bool,
+    ) -> Result<bool, String> {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
@@ -1254,7 +1282,7 @@ impl Server {
             );
         }
         let changed = host.signed_in() != owner(body);
-        host.sign_in(&body.gateway, &body.token, &body.scope);
+        host.sign_in_keeping(&body.gateway, &body.token, &body.scope, same_person);
         // An app that hands over no accounts has them in the settings that it named.
         if body.accounts.is_none()
             && let (Some(settings), Some((_, org))) = (host.settings(), body.scope.rsplit_once('|'))
@@ -1322,7 +1350,8 @@ impl Server {
     }
 
     /// The hello's fields, the sessions whose agent is working or waiting for the person (`sessions`), how many turns
-    /// that is (`runningTurns`), the scopes with any agent running (`liveScopes`), and when the last turn ended
+    /// that is (`runningTurns`), the scopes with any agent running (`liveScopes`) and how many in each (`liveRuns`),
+    /// and when the last turn ended
     /// (`idleSince`, unix ms; the host's start if none has; null while a turn runs).
     pub fn status(&self) -> Result<Value, String> {
         let threads = self.api.workbench().threads()?;
@@ -1345,6 +1374,8 @@ impl Server {
         // Every organization with an agent running, shown or not: the app keeps a token it switched away from until
         // no agent started with it runs.
         status["liveScopes"] = json!(self.api.workbench().live_scopes());
+        // How many agents run in each of them (`{"<gateway>|<org>": 2}`), for the "2 running" next to an organization.
+        status["liveRuns"] = json!(nexus_workbench::sign_ins::live_runs_by_scope(self.api.workbench()));
         status["idleSince"] = json!(
             self.hub
                 .activity
@@ -2333,6 +2364,40 @@ pub(crate) mod tests {
             ask(DEVICE_APPROVE_CALL, json!({}), Peer::Local).await,
             Answer::Error("Name the code.".into())
         );
+    }
+
+    #[tokio::test]
+    async fn session_sync_goes_on_for_the_same_person_only() {
+        let server = local_service(false);
+        let host = server.local.as_ref().expect("the app's service");
+        let device = nexus_client::e2e::DeviceKey::generate();
+        let key = json!({ "deviceKey": nexus_client::e2e::b64u(&device.secret_bytes()[..]) });
+        let gateway = "https://gateway.invalid";
+        server
+            .sign_in_account(gateway, "nxc_acme", "acme", false)
+            .expect("signed in");
+        server.take_device_key(&key, Peer::Local).expect("handed");
+        // The same person in another of their organizations, with the new token Gateway's switch made, and back.
+        server
+            .sign_in_account(gateway, "nxc_beta", "beta", true)
+            .expect("moved");
+        assert!(host.local_sync().on());
+        server.sign_in_account(gateway, "nxc_acme", "acme", true).expect("back");
+        assert!(host.local_sync().on());
+        // The same person at another Gateway: the key is the one Gateway's.
+        server
+            .sign_in_account("https://other.invalid", "nxc_other", "acme", true)
+            .expect("elsewhere");
+        assert!(!host.local_sync().on());
+        // Another person: the key was handed over for the one before.
+        server.sign_in_account(gateway, "nxc_ada", "acme", false).expect("ada");
+        server.take_device_key(&key, Peer::Local).expect("handed");
+        server.sign_in_account(gateway, "nxc_bob", "acme", false).expect("bob");
+        assert!(!host.local_sync().on());
+        // A sign-out ends it too.
+        server.take_device_key(&key, Peer::Local).expect("handed");
+        server.sign_out_account().expect("signed out");
+        assert!(!host.local_sync().on());
     }
 
     #[tokio::test]

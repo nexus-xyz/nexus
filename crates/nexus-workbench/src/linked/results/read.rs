@@ -158,7 +158,7 @@ impl Workbench {
             return Ok(unavailable);
         };
         if child.scope.scope() != parent.scope.scope()
-            || !self.in_scope(&parent.scope)
+            || !crate::sign_ins::in_run_scope(self, &parent.scope)
             || parent.summary.archived
             || Halt::of(&parent).is_some()
             || status != ResultStatus::of(end.status)
@@ -247,7 +247,10 @@ impl Workbench {
         turn_end_seq: i64,
     ) -> Result<(String, Evidence), OrchError> {
         let reader = self.reader().read_snapshot()?;
-        let Some(parent) = reader.thread(parent_id)?.filter(|parent| self.in_scope(&parent.scope)) else {
+        let Some(parent) = reader
+            .thread(parent_id)?
+            .filter(|parent| crate::sign_ins::in_run_scope(self, &parent.scope))
+        else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -347,7 +350,7 @@ impl Workbench {
             }
         }
 
-        if !self.in_scope(&parent.scope) {
+        if !crate::sign_ins::in_run_scope(self, &parent.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",

@@ -186,7 +186,7 @@ impl Workbench {
     fn shared_command(&self, session: &str, id: &str) -> Result<Arc<Execution>> {
         let scope = self.config().scope;
         let terminals = &self.inner.terminals;
-        terminals.context(&scope, self.inner.host.session_choice_identity());
+        self.terminal_context();
         let entry = terminals.find(&scope, session, id).map_err(refused)?;
         match entry.state().info.closed {
             true => Err(Refusal::Gone),
@@ -220,7 +220,7 @@ impl Workbench {
     ) -> Result<(Vec<Terminal>, Option<String>)> {
         let scope = self.config().scope;
         let terminals = &self.inner.terminals;
-        terminals.context(&scope, self.inner.host.session_choice_identity());
+        self.terminal_context();
         let known = terminals.history(&scope, session).map_err(refused)?;
         let running: HashMap<String, ((u16, u16), u64)> = {
             let registry = terminals.0.lock().unwrap_or_else(|p| p.into_inner());

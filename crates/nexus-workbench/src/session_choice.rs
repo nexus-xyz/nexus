@@ -495,11 +495,13 @@ impl Workbench {
             ));
         }
         child.key = Some(key.clone());
-        if !self.holds_grant(parent, grant) || identity != self.inner.host.session_choice_identity() {
-            return Err(cancelled());
-        }
         let record = self.record(parent)?;
-        if !self.in_scope(&record.scope) {
+        // The parent's own organization and sign-in, which may not be the ones shown: the child is filed there.
+        let signed_in = |record: &crate::store::ThreadRecord| {
+            crate::sign_ins::in_run_scope(self, &record.scope)
+                && crate::sign_ins::holds_sign_in(self, record.scope.scope(), identity.as_deref())
+        };
+        if !self.holds_grant(parent, grant) || !signed_in(&record) {
             return Err(cancelled());
         }
         if account.is_some() {
@@ -520,10 +522,7 @@ impl Workbench {
             return Err(cancelled());
         }
         let record = self.record(parent)?;
-        if !self.in_scope(&record.scope) {
-            return Err(cancelled());
-        }
-        if identity != self.inner.host.session_choice_identity() {
+        if !signed_in(&record) {
             return Err(cancelled());
         }
         if let Some(answer) = self.previous_start_choice(&record, &child, identity.as_deref(), &key, account)? {
@@ -611,7 +610,7 @@ impl Workbench {
                     cross_project,
                     review,
                     location: review.is_none().then(|| place::location_of(placed)),
-                    cloud: account.is_none() && review.is_none() && self.offers_cloud(),
+                    cloud: account.is_none() && review.is_none() && self.offers_cloud_in(record.scope.scope()),
                 },
                 answer,
             };
@@ -633,7 +632,7 @@ impl Workbench {
                         if let Some(answer) = answer { break answer; }
                     }
                     _ = check.tick() => {
-                        if !self.holds_grant(parent, grant) || !self.in_scope(&record.scope) || identity != self.inner.host.session_choice_identity() || self.start_refusal(parent)?.is_some() { return Err(cancelled()); }
+                        if !self.holds_grant(parent, grant) || !signed_in(&record) || self.start_refusal(parent)?.is_some() { return Err(cancelled()); }
                     }
                 }
             }
@@ -643,10 +642,7 @@ impl Workbench {
                 location: None,
             }
         };
-        if !self.holds_grant(parent, grant)
-            || !self.in_scope(&record.scope)
-            || identity != self.inner.host.session_choice_identity()
-        {
+        if !self.holds_grant(parent, grant) || !signed_in(&record) {
             return Err(cancelled());
         }
         if answer.choice == Preference::Here {

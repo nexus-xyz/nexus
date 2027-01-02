@@ -21,6 +21,7 @@ use nexus_workbench::event::{
 };
 use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::process::{self, Spawn};
+use nexus_workbench::sign_ins::KeptSignIns;
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
@@ -50,6 +51,8 @@ pub struct TestHost {
     /// Each launch waits for the person's sign-in, which never comes.
     pub nobody_signs_in: AtomicBool,
     pub choice_identity: Mutex<Option<String>>,
+    /// The same person's sign-ins to the organizations they switched away from, by scope and identity.
+    pub background: Mutex<Vec<(String, String)>>,
     /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
     pub person: AtomicBool,
     /// Gateway with the person's sign-in.
@@ -173,6 +176,9 @@ impl Host for TestHost {
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn kept_sign_ins(&self) -> Option<&dyn KeptSignIns> {
+        Some(self)
     }
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -385,6 +391,12 @@ impl Host for TestHost {
     }
 }
 
+impl KeptSignIns for TestHost {
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.background.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
 pub struct Setup {
     pub host: Arc<TestHost>,
     pub workbench: Workbench,
@@ -537,13 +549,16 @@ fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
     }
     let (workbench, host) = (workbench.clone(), host.clone());
     nexus_task::spawn(async move {
+        // Every session seen so far: a run of an organization the person switched away from asks too.
+        let mut known = std::collections::BTreeSet::new();
         loop {
             let changed = host.events_changed.notified();
             let Ok(threads) = workbench.threads() else {
                 return;
             };
-            for thread in threads {
-                let events = workbench.events(&thread.id, 0).unwrap_or_default();
+            known.extend(threads.into_iter().map(|thread| thread.id));
+            for id in &known {
+                let events = workbench.events(id, 0).unwrap_or_default();
                 let resolved: std::collections::HashSet<&str> = events
                     .iter()
                     .filter_map(|stored| match &stored.event {
@@ -557,7 +572,7 @@ fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
                         && !resolved.contains(request_id.as_str())
                     {
                         let _ = workbench.approve(
-                            &thread.id,
+                            id,
                             request_id,
                             nexus_workbench::event::Decision::Allow,
                             None,
@@ -567,7 +582,8 @@ fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
                     }
                 }
             }
-            changed.await;
+            // The host hears nothing of a session not shown: look again soon in any case.
+            let _ = tokio::time::timeout(Duration::from_millis(100), changed).await;
         }
     });
 }

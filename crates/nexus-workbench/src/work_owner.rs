@@ -29,12 +29,13 @@ fn waiting(workbench: &Workbench, id: &str) -> Result<bool> {
         if SessionScope::decode(&record.scope).is_local() {
             return Ok(false);
         }
-        let Some(active) = host.session_choice_identity() else {
-            return Ok(true);
-        };
-        if !workbench.in_scope(&record.scope) {
+        // An organization the person switched away from goes on under its own sign-in while the host keeps it.
+        if !crate::sign_ins::in_run_scope(workbench, &record.scope) {
             return Ok(true);
         }
+        let Some(active) = crate::sign_ins::identity_for_scope(workbench, record.scope.scope()) else {
+            return Ok(true);
+        };
         if ran_by(workbench, &id, &record.scope, &active)? {
             return Ok(false);
         }

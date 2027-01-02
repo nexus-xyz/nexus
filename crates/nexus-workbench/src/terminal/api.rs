@@ -31,9 +31,14 @@ impl Workbench {
         if !valid() {
             return Err("terminal_not_found".into());
         }
-        let scope = self.config().scope;
-        let identity = self.inner.host.session_choice_identity();
-        self.inner.terminals.context(&scope, identity.clone());
+        // The session's own organization, and the sign-in its runs act under there: an organization the person switched
+        // away from keeps its commands while the host keeps its sign-in.
+        let scope = match self.reader().thread(thread) {
+            Ok(Some(record)) => record.scope.scope().to_owned(),
+            _ => self.config().scope,
+        };
+        let identity = crate::sign_ins::identity_for_scope(self, &scope);
+        self.terminal_context();
         let attempted_command = args["command"].as_str().map(String::from);
         let result = self.terminal_call(thread, op, args, human, valid).await;
         if !valid() {
@@ -44,10 +49,15 @@ impl Workbench {
         {
             self.inner.terminals.note_routing_failure(thread, &command, error);
         }
-        if self.config().scope != scope || self.inner.host.session_choice_identity() != identity {
+        if !crate::sign_ins::holds_sign_in(self, &scope, identity.as_deref()) {
             return Err("terminal_not_found".into());
         }
         result
+    }
+
+    /// Tells the terminals which sign-ins hold now: the current one, and the background ones ([`crate::sign_ins`]).
+    pub(crate) fn terminal_context(&self) {
+        crate::sign_ins::terminal_context(&self.inner.terminals, &self.config().scope, &*self.inner.host);
     }
 
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
@@ -71,11 +81,17 @@ impl Workbench {
         if !self.config().terminal && !matches!(op, "list" | "read" | "submissions") {
             return Err("terminal_unavailable: This host does not offer shared terminals.".into());
         }
-        let scope = self.config().scope;
         let record = self.record(thread)?;
-        if record.scope.scope() != scope || !self.in_scope(&record.scope) {
+        // An agent's call acts in its session's own organization, the one shown or one whose sign-in the host keeps
+        // ([`crate::sign_ins`]). The person acts only in the one shown.
+        let allowed = match human {
+            true => self.in_scope(&record.scope),
+            false => crate::sign_ins::in_run_scope(self, &record.scope),
+        };
+        if !allowed {
             return Err("terminal_not_found".into());
         }
+        let scope = record.scope.scope().to_owned();
         let mode = record.summary.permission_mode;
         let agent = record.summary.agent;
         let policy = self.sandbox_policy(thread, agent);
@@ -257,7 +273,7 @@ impl Workbench {
                 )?;
             }
             let view = if !human && op == "run" {
-                output_wait::run_view(&entry, &args, || self.config().scope == scope).await?
+                output_wait::run_view(&entry, &args, || crate::sign_ins::holds_scope(self, &scope)).await?
             } else {
                 json!(entry.view(human))
             };
@@ -274,7 +290,7 @@ impl Workbench {
         }
         if op == "read" {
             let ask = output_wait::ReadAsk::of(&args);
-            return output_wait::read(&entry, human, ask, || self.config().scope == scope).await;
+            return output_wait::read(&entry, human, ask, || crate::sign_ins::holds_scope(self, &scope)).await;
         }
         if entry.info().route != "workbench" && !matches!(op, "delete" | "restore" | "rename") {
             return Err(

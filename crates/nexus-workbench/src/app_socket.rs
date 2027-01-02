@@ -220,8 +220,14 @@ impl Grants {
 
     /// The grant of `token`, while the app's scope and sign-in are still the grant's.
     pub fn authorize(&self, token: &str, scope: &str, sign_in: &str) -> Option<Grant> {
+        self.authorize_held(token, |of, by| of == scope && by == sign_in)
+    }
+
+    /// The grant of `token`, while `holds` says its scope and sign-in still hold: the app's current ones, or a sign-in
+    /// the app keeps for runs of an organization the person switched away from.
+    pub fn authorize_held(&self, token: &str, holds: impl Fn(&str, &str) -> bool) -> Option<Grant> {
         match self.grants.get(token) {
-            Some(Holder::SignedIn(grant)) if grant.scope == scope && grant.sign_in == sign_in => Some(grant.clone()),
+            Some(Holder::SignedIn(grant)) if holds(&grant.scope, &grant.sign_in) => Some(grant.clone()),
             _ => None,
         }
     }
@@ -230,11 +236,16 @@ impl Grants {
     /// any other credential only calls tools, which the app answers. Each works only while the app's scope and
     /// sign-in are the grant's.
     pub fn check(&mut self, input: &Value, scope: &str, sign_in: &str) -> Checked {
+        self.check_held(input, |of, by| of == scope && by == sign_in)
+    }
+
+    /// [`Grants::check`] with the grant's scope and sign-in held while `holds` says so ([`Grants::authorize_held`]).
+    pub fn check_held(&mut self, input: &Value, holds: impl Fn(&str, &str) -> bool) -> Checked {
         let token = input["token"].as_str().unwrap_or_default();
         let message = &input["message"];
         let launching = input["tools"] == LAUNCH_TOOLS;
         let local = matches!(self.grants.get(token), Some(Holder::Local { .. }));
-        let signed_in = self.authorize(token, scope, sign_in);
+        let signed_in = self.authorize_held(token, &holds);
         let may_launch = self.launches.contains_key(token);
         if launching && may_launch && (local || signed_in.is_some()) {
             return Checked::Answered(self.launch(token, message));
@@ -242,8 +253,7 @@ impl Grants {
         match signed_in {
             _ if input["tools"] == crate::video_routing::FEATURE
                 && let Some(Holder::Video(grant)) = self.grants.get(token)
-                && grant.scope == scope
-                && grant.sign_in == sign_in =>
+                && holds(&grant.scope, &grant.sign_in) =>
             {
                 Checked::Call(grant.clone())
             }
@@ -575,6 +585,26 @@ mod tests {
         assert!(grants.authorize(&other, "one", "person-one").is_some());
         assert_eq!(grants.clear(), ["other"]);
         assert_eq!(grants.authorize(&other, "one", "person-one"), None);
+    }
+
+    /// A grant of an organization the person switched away from holds while its sign-in is kept, and only then.
+    #[test]
+    fn a_grant_holds_under_a_kept_sign_in_of_another_organization() {
+        let mut grants = Grants::default();
+        let token = grants.add(Grant {
+            thread: "t".into(),
+            scope: "one".into(),
+            run: "run".into(),
+            sign_in: "person-one".into(),
+        });
+        let kept = [("two", "person-two"), ("one", "person-one")];
+        let holds = |scope: &str, sign_in: &str| kept.contains(&(scope, sign_in));
+        assert!(grants.authorize_held(&token, holds).is_some());
+        let dropped = |scope: &str, sign_in: &str| (scope, sign_in) == ("two", "person-two");
+        assert_eq!(grants.authorize_held(&token, dropped), None);
+        let call = json!({"token": token, "tools": "app", "message": {"id": 1}});
+        assert!(matches!(grants.check_held(&call, holds), Checked::Call(_)));
+        assert!(matches!(grants.check_held(&call, dropped), Checked::Answered(_)));
     }
 
     /// A launch credential answers only its own servers, each once, and stops with its run; a tool credential starts

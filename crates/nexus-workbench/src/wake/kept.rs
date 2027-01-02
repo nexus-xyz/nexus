@@ -304,9 +304,10 @@ fn next(wb: &Workbench, id: &str, seq: i64) -> Next {
     Next::Start(kept, row)
 }
 
-/// Whether the session is of the organization that is open now, and its work goes on by itself for the person signed in.
+/// Whether the session is of the organization that is open now, or of one the person switched away from whose runs go
+/// on, and its work goes on by itself for the person signed in.
 fn of_the_signed_in(wb: &Workbench, record: &ThreadRecord) -> bool {
-    wb.in_scope(&record.scope) && !crate::work_owner::waits(wb, &record.summary.id)
+    crate::sign_ins::in_run_scope(wb, &record.scope) && !crate::work_owner::waits(wb, &record.summary.id)
 }
 
 /// Whether the session is of the person who is signed in now, or of no account. Two people of one organization can use

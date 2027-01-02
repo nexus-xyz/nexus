@@ -440,6 +440,28 @@ async fn org_switch_refuses_the_child() {
     }
 }
 
+/// The person switched to another organization while a run of theirs goes on: its child is filed in the run's own
+/// organization, and starts there, on the sign-in kept for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_child_of_a_run_in_the_organization_left_is_filed_in_it() {
+    let s = setup("org-kept", bounded());
+    let lead = root_at_work(&s, root_for(&s.project, SessionAgent::Claude, "relay Lead")).await;
+    *s.host.background.lock().expect("kept") = vec![("gw|org".into(), "test-person".into())];
+    *s.host.choice_identity.lock().expect("signed in") = Some("test-person-other".into());
+    s.workbench.set_scope("gw|other");
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Child", "Complete").await;
+    let filed = Store::open(&s.root.join("workbench.sqlite3"))
+        .expect("store")
+        .thread(&child.id)
+        .expect("read")
+        .expect("filed");
+    assert_eq!(filed.scope.scope(), "gw|org");
+    until("the child starts", || !launches_of(&s, &child.id).is_empty()).await;
+    assert_eq!(launches_of(&s, &child.id)[0].scope.as_str(), "gw|org");
+    cleanup(s).await;
+}
+
 #[tokio::test]
 async fn completion_at_spend_trip_keeps_result_pending() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {

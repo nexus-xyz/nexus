@@ -39,25 +39,27 @@ export function readPages(text: string): Map<string, SavedPages> {
   )
 }
 
-let read: { who: string; pages: Map<string, SavedPages> } | undefined
-function mine() {
-  const who = person()
+/** The files read, by whose they are: a Browser of another organization of the person's still keeps its pages there. */
+const read = new Map<string, Map<string, SavedPages>>()
+function mine(who = person()) {
   if (!who) return
-  if (read?.who !== who) {
+  let pages = read.get(who)
+  if (!pages) {
     let text = ''
     try {
       text = readFileSync(file(who), 'utf8')
     } catch {}
-    read = { who, pages: readPages(text) }
+    pages = readPages(text)
+    read.set(who, pages)
   }
-  return read
+  return { who, pages }
 }
 
 export const savedPages = (session: string) => mine()?.pages.get(session)
 
-/** Keeps the session's pages. None: forgets the session. */
-export function savePages(session: string, pages: SavedPages | undefined) {
-  const own = mine()
+/** Keeps the session's pages, in the file of `who`. None: forgets the session. */
+export function savePages(session: string, pages: SavedPages | undefined, who = person()) {
+  const own = mine(who)
   if (!own || JSON.stringify(own.pages.get(session)) === JSON.stringify(pages)) return
   own.pages.delete(session)
   if (pages) own.pages.set(session, pages)

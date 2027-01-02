@@ -26,10 +26,39 @@ pub(crate) const UNAVAILABLE: &str = "That session is unavailable for messages i
 /// `subscription` note (`store::inbox_notes`), so it survives a restart.
 #[derive(Debug, Default)]
 pub(crate) struct Subscriptions {
-    principal: Option<(String, Option<String>)>,
+    /// The sign-ins they were made under, by scope and identity: the current one, and the background ones of the same
+    /// person ([`crate::sign_ins`]).
+    principals: Vec<(String, Option<String>)>,
     by_target: HashMap<String, HashMap<String, i64>>,
     /// The session mesh's directory and mail tokens: the signed-in person's too ([`super::mesh`]).
     pub(super) mesh: super::mesh::Mesh,
+}
+
+impl Subscriptions {
+    /// Follows a sign-in change to `current`: the subscriptions stay while one of their sign-ins is `current` or in
+    /// `background`, which only the same person's switch keeps. Else they all go. The mesh's state is the current
+    /// sign-in's alone: any change of it starts the mesh over ([`super::mesh::Mesh::after_sign_in`]).
+    fn follow(&mut self, current: (String, Option<String>), background: &[(String, String)]) {
+        let held = |(scope, identity): &(String, Option<String>)| {
+            identity
+                .as_ref()
+                .is_some_and(|identity| background.iter().any(|kept| kept.0 == *scope && kept.1 == *identity))
+        };
+        if self.principals.first() == Some(&current) {
+            return;
+        }
+        self.mesh = self.mesh.after_sign_in();
+        let kept = self
+            .principals
+            .iter()
+            .any(|principal| *principal == current || held(principal));
+        if !kept {
+            self.by_target.clear();
+        }
+        let mut principals = vec![current];
+        principals.extend(self.principals.drain(..).filter(|principal| kept && held(principal)));
+        self.principals = principals;
+    }
 }
 
 /// How `message_session` handed a message over.
@@ -129,15 +158,10 @@ pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result
 impl Workbench {
     pub(super) fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
+        // Read before the lock: it takes no other.
+        let background = crate::sign_ins::background(&*self.inner.host);
         let mut subs = self.inner.subscriptions.lock().unwrap_or_else(|p| p.into_inner());
-        if subs.principal.as_ref() != Some(&principal) {
-            let mesh = subs.mesh.after_sign_in();
-            *subs = Subscriptions {
-                principal: Some(principal),
-                mesh,
-                ..Default::default()
-            };
-        }
+        subs.follow(principal, &background);
         subs
     }
 
@@ -597,7 +621,8 @@ impl Workbench {
         let Some(owner) = self.reader().owner_of(id)? else {
             return Ok(false);
         };
-        if !self.in_scope(&owner) {
+        // The organization shown, or one the person switched away from while its runs go on, with that one's sign-in.
+        if !crate::sign_ins::in_run_scope(self, &owner) {
             return Ok(false);
         }
         if self.inner.host.signs_in_a_person() && *owner.maker() != Maker::Anyone {
@@ -606,17 +631,18 @@ impl Workbench {
         if let Some(mine) = self.synced_for_me(id)? {
             return Ok(mine);
         }
-        let Some(active_identity) = self.inner.host.session_choice_identity() else {
+        let Some(active_identity) = crate::sign_ins::identity_for_scope(self, owner.scope()) else {
             return Ok(false);
         };
         // A current run speaks for itself. A session that is not running has the account of its last
         // signed-in run (`store::reach`), or the person an earlier version synced it for when that run says no person;
         // one with neither stays unreachable.
         if let Some(live) = self.live(id) {
-            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
+            return Ok(
+                live.identity.as_ref() == Some(&active_identity) && crate::sign_ins::in_run_scope(self, &live.scope)
+            );
         }
-        let scope = self.config().scope;
-        crate::work_owner::ran_by(self, id, &scope, &active_identity)
+        crate::work_owner::ran_by(self, id, owner.scope(), &active_identity)
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -633,7 +659,7 @@ impl Workbench {
         let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
             record.scope.scope() == caller.scope.scope()
-                && self.in_scope(&record.scope)
+                && crate::sign_ins::in_run_scope(self, &record.scope)
                 && record.summary.orchestration
                 && !record.summary.side_chat
         });

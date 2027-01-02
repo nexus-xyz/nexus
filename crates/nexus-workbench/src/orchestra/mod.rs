@@ -595,6 +595,9 @@ impl Workbench {
                 return;
             }
         };
+        // The run's own sign-in, the one of its organization: a switch to another organization of the same person
+        // keeps its tools.
+        let choice_identity = crate::sign_ins::identity_for_scope(self, record.scope.scope());
         let grant = {
             let mut state = live.state();
             let Some(grant) = state.grant.as_mut() else {
@@ -602,7 +605,7 @@ impl Workbench {
                 return;
             };
             grant.toolsets = toolsets;
-            grant.choice_identity = self.inner.host.session_choice_identity();
+            grant.choice_identity = choice_identity;
             grant.clone()
         };
         let server = inject_tools(spawn, summary.agent, tools, &grant, port);

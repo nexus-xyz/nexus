@@ -142,6 +142,9 @@ export interface LocalApi {
   /** The person opened this session of this computer: what waited for that comes now (src/host/carry/points.ts). */
   'local.opened': { params: { session: string }; result: void }
   'local.retry': { params: void; result: void }
+  /** How many agents work in each organization of the person's on this computer, by its slug or id: for the "2 running"
+   *  beside it in the menus. Asked while a menu is open. */
+  'local.liveRuns': { params: void; result: Record<string, number> }
   /** The person's press only: the engine that works stops, and the new one starts. */
   'local.updateNow': { params: void; result: void }
   'local.desktopData': { params: void; result: DesktopData }

@@ -543,7 +543,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             if !still_granted(&workbench, &caller, &grant) {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
-            if grant.choice_identity != workbench.inner.host.session_choice_identity() {
+            if !crate::sign_ins::caller_signed_in(&workbench, &caller, grant.choice_identity.as_deref()) {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             // Nexus's one policy for its own tools, in the mode in force now. An ask waits for the person.
@@ -559,7 +559,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
             }
             if !still_granted(&workbench, &caller, &grant)
-                || grant.choice_identity != workbench.inner.host.session_choice_identity()
+                || !crate::sign_ins::caller_signed_in(&workbench, &caller, grant.choice_identity.as_deref())
             {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
@@ -573,7 +573,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .await
             {
                 if !still_granted(&workbench, &caller, &grant)
-                    || grant.choice_identity != workbench.inner.host.session_choice_identity()
+                    || !crate::sign_ins::caller_signed_in(&workbench, &caller, grant.choice_identity.as_deref())
                 {
                     return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
@@ -610,7 +610,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, result));
             }
             if grant.toolsets.bot_memory && super::bot_memory::NAMES.contains(&name) {
-                let gateway = workbench.inner.host.bots_gateway();
+                // The caller's own organization's sign-in, which may not be the one shown.
+                let gateway = crate::sign_ins::gateway_of(&workbench, &caller);
                 let gateway =
                     super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
                 let result = match gateway {
@@ -625,7 +626,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, result));
             }
             if grant.toolsets.bot_setup && super::bot_setup::NAMES.contains(&name) {
-                let gateway = workbench.inner.host.bots_gateway();
+                let gateway = crate::sign_ins::gateway_of(&workbench, &caller);
                 let gateway =
                     super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
                 // A local run's session: the run's id and lease token let it through on the owner's sign-in.
@@ -662,7 +663,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Some(Call::Now(_))
                     if matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
                         && (!still_granted(&workbench, &caller, &grant)
-                            || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
+                            || !crate::sign_ins::caller_signed_in(
+                                &workbench,
+                                &caller,
+                                grant.choice_identity.as_deref(),
+                            )) =>
                 {
                     refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }

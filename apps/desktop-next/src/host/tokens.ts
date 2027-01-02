@@ -132,16 +132,56 @@ const deviceAccount = (gateway: string) => `${gateway}#e2e-device`
 export const getDeviceSecret = (gateway: string) => read(deviceAccount(gateway))
 export const setDeviceSecret = (gateway: string, secret: string) => write(deviceAccount(gateway), secret)
 
-export async function deleteToken(gateway: string) {
-  memory.set(gateway, null)
+export const deleteToken = (gateway: string) => remove(gateway)
+
+async function remove(account: string) {
+  memory.set(account, null)
   if (useFile()) {
     const map = readVault()
-    delete map[gateway]
+    delete map[account]
     writeVault(map)
   } else {
     // Both places, so that no copy comes back with the next read.
-    if (process.platform !== 'darwin') await osDelete(SERVICE, gateway)
+    if (process.platform !== 'darwin') await osDelete(SERVICE, account)
     // With no key nobody can take one out of it, and a sign-out holds in any case.
-    if (useSealed()) await sealed.delete(gateway).catch((error: unknown) => (error instanceof SealOff ? sealed.drop() : Promise.reject(error)))
+    if (useSealed()) await sealed.delete(account).catch((error: unknown) => (error instanceof SealOff ? sealed.drop() : Promise.reject(error)))
   }
+}
+
+/**
+ * The person's sign-in in each of their organizations, beside the one of now. A switch back takes the same token again,
+ * so the agents that began there keep their tools (Gateway's switch makes a new token each time, and the old stays good).
+ * The list of them is kept too, so that a sign-out ends each one.
+ */
+const orgAccount = (gateway: string, org: string) => `${gateway}#org:${org}`
+const orgsAccount = (gateway: string) => `${gateway}#orgs`
+async function orgList(gateway: string): Promise<string[]> {
+  try {
+    const list: unknown = JSON.parse((await read(orgsAccount(gateway))) ?? '[]')
+    return Array.isArray(list) ? list.filter((one): one is string => typeof one === 'string') : []
+  } catch {
+    return []
+  }
+}
+export const getOrgToken = (gateway: string, org: string) => read(orgAccount(gateway, org))
+export async function setOrgToken(gateway: string, org: string, token: string) {
+  const list = await orgList(gateway)
+  if (!list.includes(org)) await write(orgsAccount(gateway), JSON.stringify([...list, org]))
+  await write(orgAccount(gateway, org), token)
+}
+export async function deleteOrgToken(gateway: string, org: string) {
+  await remove(orgAccount(gateway, org))
+  const list = await orgList(gateway)
+  if (list.includes(org)) await write(orgsAccount(gateway), JSON.stringify(list.filter((one) => one !== org)))
+}
+/** Every organization's token, taken out of the store: the caller ends them at Gateway. */
+export async function takeOrgTokens(gateway: string): Promise<string[]> {
+  const tokens: string[] = []
+  for (const org of await orgList(gateway)) {
+    const token = await read(orgAccount(gateway, org))
+    if (token) tokens.push(token)
+    await remove(orgAccount(gateway, org))
+  }
+  await remove(orgsAccount(gateway))
+  return tokens
 }

@@ -658,6 +658,15 @@ pub async fn serve_locked(
                 }
                 Err(error) => return Err(error),
             };
+            // The runs of an organization the person switched away from keep their tools while its sign-in is kept.
+            if let Some(relay) = &relay {
+                let kept = Arc::downgrade(&host);
+                relay.keep_background(Arc::new(move || {
+                    kept.upgrade()
+                        .map(|host| host.background_signed_in())
+                        .unwrap_or_default()
+                }));
+            }
             // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
             if on_cloud && let Some(relay) = &relay {
                 let browsers = cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser"));

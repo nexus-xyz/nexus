@@ -9,6 +9,8 @@ import type { AuthState } from '@shared/contract'
 // Signing in and changing the organization, with a Gateway that fails or answers late.
 
 const stored = new Map<string, string>()
+/** Each organization's sign-in, by `<gateway>#<org>`. */
+const orgTokens = new Map<string, string>()
 /** Nothing can be kept. */
 let full = false
 const deleted: string[] = []
@@ -21,6 +23,14 @@ vi.mock('./tokens', () => ({
     stored.set(gateway, token)
   },
   deleteToken: async (gateway: string) => (deleted.push(gateway), void stored.delete(gateway)),
+  getOrgToken: async (gateway: string, org: string) => orgTokens.get(`${gateway}#${org}`) ?? null,
+  setOrgToken: async (gateway: string, org: string, token: string) => void orgTokens.set(`${gateway}#${org}`, token),
+  deleteOrgToken: async (gateway: string, org: string) => void orgTokens.delete(`${gateway}#${org}`),
+  takeOrgTokens: async (gateway: string) => {
+    const mine = [...orgTokens].filter(([key]) => key.startsWith(`${gateway}#`))
+    for (const [key] of mine) orgTokens.delete(key)
+    return mine.map(([, token]) => token)
+  },
 }))
 const home = mkdtempSync(join(tmpdir(), 'nexus-auth-'))
 vi.stubEnv('HOME', home)
@@ -39,6 +49,7 @@ let gateway: (path: string, token: string, body: Record<string, string>) => Answ
 const calls: string[] = []
 beforeEach(() => {
   stored.clear()
+  orgTokens.clear()
   keepWithout(undefined)
   rmSync(join(configDir(), 'last-organization.json'), { force: true })
   calls.length = deleted.length = 0
@@ -106,6 +117,51 @@ it('goes back to the organization that was open here, for the same person only',
   member = true
   await inA()
   expect(await signsIn(auth, 'somebody-else')).toBe('org-b')
+})
+
+/** Gateway as it is: each switch makes a new token, and the ones before stay good. */
+function switching(revoked = new Set<string>()) {
+  let made = 0
+  const orgs = new Map([['A', 'org-a']])
+  gateway = (path, token, body) => {
+    if (revoked.has(token)) return [401, {}]
+    if (path === '/v1/orgs/switch') {
+      const fresh = `T${++made}`
+      orgs.set(fresh, body.org!)
+      return [200, { token: fresh }]
+    }
+    return path === '/v1/auth/logout' ? [200, {}] : me(orgs.get(token) ?? 'org-a')
+  }
+}
+const switches = () => calls.filter((call) => call.endsWith(' /v1/orgs/switch')).length
+
+it('a switch back takes the sign-in of that organization again, so its agents keep their tools', async () => {
+  const auth = await inA()
+  switching()
+  await auth.switchOrg('org-b')
+  await auth.switchOrg('org-a')
+  expect([orgOf(auth.state()), auth.gateway.token, stored.get(BASE)]).toEqual(['org-a', 'A', 'A'])
+  await auth.switchOrg('org-b')
+  expect([orgOf(auth.state()), auth.gateway.token, switches()]).toEqual(['org-b', 'T1', 1])
+})
+
+it('a kept sign-in that Gateway no longer takes is dropped, and the switch gets a new one', async () => {
+  const auth = await inA()
+  const revoked = new Set<string>()
+  switching(revoked)
+  await auth.switchOrg('org-b')
+  revoked.add('A')
+  await auth.switchOrg('org-a')
+  expect([orgOf(auth.state()), auth.gateway.token, orgTokens.get(`${BASE}#org-a`)]).toEqual(['org-a', 'T2', 'T2'])
+})
+
+it('a sign-out ends the sign-in of every organization, at Gateway and here', async () => {
+  const auth = await inA()
+  switching()
+  await auth.switchOrg('org-b')
+  await auth.signOut()
+  expect(calls.filter((call) => call.endsWith(' /v1/auth/logout')).sort()).toEqual(['A /v1/auth/logout', 'T1 /v1/auth/logout'])
+  expect(orgTokens.size).toBe(0)
 })
 
 it('uses a key for nothing before it knows whose it is', async () => {

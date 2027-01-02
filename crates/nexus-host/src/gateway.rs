@@ -32,6 +32,7 @@ use nexus_workbench::project_links::CloudInstructions;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::sign_in_wait::{until_person_signs_in, until_signed_in};
+use nexus_workbench::sign_ins::KeptSignIns;
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, plan_rule};
 use serde_json::Value;
 
@@ -296,6 +297,9 @@ pub struct HeadlessHost {
     /// The sign-in agents start on. A server's comes from `nexus-host login`; the desktop app's own service is handed
     /// the app's ([`HeadlessHost::sign_in`]) and can be handed another (a sign-in to another organization).
     sign_in: Arc<RwLock<SignIn>>,
+    /// The same person's sign-ins to the organizations they switched away from, kept in memory while runs started on
+    /// them go on ([`HeadlessHost::sign_in_keeping`]). Never saved: a restart ends those runs anyway.
+    background: RwLock<Vec<SignIn>>,
     /// The file this host's sign-in is saved in, when it follows it: a cloud wake writes a fresh token there
     /// ([`HeadlessHost::reload_credentials`]).
     credentials: RwLock<Option<PathBuf>>,
@@ -470,6 +474,7 @@ impl HeadlessHost {
                 token,
                 SessionScope::from(format!("{gateway}|{org}")),
             ))),
+            background: RwLock::default(),
             credentials: RwLock::new(None),
             local_sync: Default::default(),
             own_account: Default::default(),
@@ -699,6 +704,10 @@ impl HeadlessHost {
 
     /// Ends the sign-in, back to the local workspace: agents started from now on have none.
     pub(crate) fn sign_out(&self) {
+        self.background
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         self.switch_sign_in(SignIn::new("", None, SessionScope::Local));
     }
 
@@ -723,6 +732,11 @@ impl HeadlessHost {
         self.current().token
     }
 
+    /// The Gateway of the sign-in now, without a trailing `/`.
+    pub(crate) fn gateway(&self) -> String {
+        self.current().gateway
+    }
+
     /// The scope of the sessions this host runs: its Gateway and organization, as the desktop app scopes them.
     pub fn scope(&self) -> String {
         self.session_scope().into_text()
@@ -745,8 +759,120 @@ impl HeadlessHost {
     /// Signs in with `token` at `gateway`, for the sessions of `scope`; agents started from now on use it. The desktop
     /// app's service only: a server signs in with its own device token (a private plan doc, section 4).
     pub fn sign_in(&self, gateway: &str, token: &str, scope: &str) {
+        self.sign_in_keeping(gateway, token, scope, false);
+    }
+
+    /// [`HeadlessHost::sign_in`]. `same_person`: the sign-in before is the same person's, to another organization or
+    /// with another token, so it stays in the background while runs started on it go on
+    /// ([`KeptSignIns::background_sign_ins`]). Otherwise every background sign-in goes.
+    pub(crate) fn sign_in_keeping(&self, gateway: &str, token: &str, scope: &str, same_person: bool) {
         let gateway = gateway.trim_end_matches('/');
-        self.switch_sign_in(SignIn::new(gateway, Some(token.to_string()), SessionScope::from(scope)));
+        let next = SignIn::new(gateway, Some(token.to_string()), SessionScope::from(scope));
+        {
+            let mut background = self.background.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if same_person {
+                let before = self.current();
+                // Back to an organization with the token it had: that sign-in is the current one again.
+                background.retain(|kept| kept.identity != next.identity);
+                if before.token.is_some() && before.identity != next.identity {
+                    background.push(before);
+                }
+            } else {
+                background.clear();
+            }
+        }
+        self.switch_sign_in(next);
+    }
+
+    /// The sign-in of `scope`: the current one, or the newest background one for an organization the person switched
+    /// away from. With neither, the current one, which refuses what is not its organization's.
+    fn sign_in_for(&self, scope: &SessionScope) -> SignIn {
+        let current = self.current();
+        if current.scope == *scope {
+            return current;
+        }
+        let background = self.background.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kept = background.iter().rev().find(|kept| kept.scope == *scope);
+        kept.cloned().unwrap_or(current)
+    }
+
+    /// The sign-in of `scope` only: the current one when it is `scope`'s, else the newest background one kept for it.
+    /// None for any other organization: unlike [`HeadlessHost::sign_in_for`], never the current one in its place, so
+    /// a call for a run of one organization never goes with another organization's token.
+    fn sign_in_of(&self, scope: &str) -> Option<SignIn> {
+        // A wake writes a fresh token: read it before the call, as `client` does.
+        self.reload_credentials();
+        let current = self.current();
+        if current.scope.as_str() == scope {
+            return Some(current);
+        }
+        let background = self.background.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        background
+            .iter()
+            .rev()
+            .find(|kept| kept.scope.as_str() == scope)
+            .cloned()
+    }
+
+    /// Gateway's session routes with `machine`, a sign-in's client at `gateway`. On a cloud machine, the owner key of
+    /// its session, never the machine's token ([`crate::owner_key`]).
+    fn cloud_sessions_with(
+        &self,
+        machine: Client,
+        gateway: String,
+    ) -> Arc<dyn nexus_workbench::linked::cloud::CloudSessions> {
+        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
+        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
+            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
+                keys: self.owner_keys.clone(),
+                machine,
+                gateway,
+                runners: runners.clone(),
+                secrets: self.history_secrets.clone(),
+            }),
+            None => Arc::new(GatewaySessions::new(machine)),
+        };
+        match self.upload_secrets() {
+            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
+            None => sessions,
+        }
+    }
+
+    /// The scope and identity of each background sign-in, oldest first.
+    pub fn background_signed_in(&self) -> Vec<(String, String)> {
+        let background = self.background.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pairs = background.iter().filter_map(|kept| {
+            let identity = kept.identity.clone()?;
+            Some((kept.scope.clone().into_text(), identity))
+        });
+        pairs.collect()
+    }
+
+    /// Whether the sign-in of `scope` and `identity` still holds: the current one, or a background one.
+    pub fn holds_sign_in(&self, scope: &str, identity: &str) -> bool {
+        if identity.is_empty() {
+            return false;
+        }
+        let pair = (scope.to_owned(), identity.to_owned());
+        self.signed_in() == pair || self.background_signed_in().contains(&pair)
+    }
+
+    /// Drops each background sign-in that no run in `live` (scope and identity) holds any more.
+    fn keep_held(&self, live: &[(String, String)]) {
+        let mut background = self.background.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        background.retain(|kept| {
+            let Some(identity) = &kept.identity else {
+                return false;
+            };
+            live.iter()
+                .any(|(scope, held)| held == identity && kept.scope.as_str() == scope)
+        });
+    }
+
+    /// Every background sign-in's client, newest first.
+    fn background_clients(&self) -> Vec<Client> {
+        let background = self.background.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        background.iter().rev().filter_map(|kept| kept.client.clone()).collect()
     }
 
     /// Follows `path` for this host's own sign-in from now on ([`HeadlessHost::reload_credentials`]).
@@ -831,6 +957,10 @@ impl Host for HeadlessHost {
 
     fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
         self.custom_agents().ok_or(LOCAL_ONLY)?.with_publication(publish)
+    }
+
+    fn kept_sign_ins(&self) -> Option<&dyn KeptSignIns> {
+        Some(self)
     }
 
     fn acp_setup(&self) -> acp_setup::Found {
@@ -1006,22 +1136,8 @@ impl Host for HeadlessHost {
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
     /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
-        let machine = self.client()?;
-        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
-            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
-                keys: self.owner_keys.clone(),
-                machine,
-                gateway: self.current().gateway,
-                runners: runners.clone(),
-                secrets: self.history_secrets.clone(),
-            }),
-            None => Arc::new(GatewaySessions::new(machine)),
-        };
-        Some(match self.upload_secrets() {
-            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
-            None => sessions,
-        })
+        let current = self.current();
+        Some(self.cloud_sessions_with(self.client()?, current.gateway))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
@@ -1126,7 +1242,9 @@ impl Host for HeadlessHost {
         }
         // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
         self.reload_credentials();
-        let sign_in = self.current();
+        // A session of an organization the person switched away from starts on that organization's sign-in, while it
+        // is kept for its runs; never on the one shown now.
+        let sign_in = self.sign_in_for(&request.scope);
         let credentials = self.followed_credentials();
         let data = self.data.clone();
         let known_prices = self.prices.clone();
@@ -1742,12 +1860,22 @@ impl Host for HeadlessHost {
             launcher.end_run(&nexus_session);
         }
         let client = self.client();
+        // A run of an organization the person switched away from was opened with that organization's sign-in, which
+        // stays kept a while after its last run ends ([`nexus_workbench::sign_ins::release`]).
+        let background = self.background_clients();
         Box::pin(async move {
             // Not signed in: no session was opened through this host's token, so there is nothing to end.
             let Some(client) = client else {
                 return true;
             };
-            match session_end::end(&client, &nexus_session, &end).await {
+            let mut ended = session_end::end(&client, &nexus_session, &end).await;
+            for kept in &background {
+                if ended.is_ok() {
+                    break;
+                }
+                ended = session_end::end(kept, &nexus_session, &end).await;
+            }
+            match ended {
                 Ok(()) => true,
                 Err(error) => {
                     eprintln!("nexus-host: could not end agent session {nexus_session}: {error}");
@@ -1778,6 +1906,34 @@ impl Host for HeadlessHost {
 
     fn emit_raw_delta(&self, delta: nexus_workbench::event::Delta) {
         self.hub.publish_raw_delta(delta);
+    }
+}
+
+impl KeptSignIns for HeadlessHost {
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.background_signed_in()
+    }
+    fn runs_hold(&self, live: &[(String, String)]) {
+        self.keep_held(live);
+    }
+    fn with_kept_local_acp_owner(&self, scope: &str, action: &mut dyn FnMut(LocalScope)) -> Result<(), String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.with_kept_owner(scope, action)
+    }
+    /// The client of `scope`'s own sign-in ([`HeadlessHost::sign_in_of`]): the organization shown or not, never
+    /// another one's.
+    fn bots_gateway_for(&self, scope: &str, _shown: bool) -> Option<nexus_client::Client> {
+        self.sign_in_of(scope)?.client
+    }
+    /// [`Host::cloud_sessions`] with the sign-in of `scope` ([`HeadlessHost::sign_in_of`]): a run of an organization
+    /// the person switched away from starts and reads its cloud children with that organization's kept token, so
+    /// Gateway files them there. None for an organization with no sign-in here.
+    fn cloud_sessions_for(
+        &self,
+        scope: &str,
+        _shown: bool,
+    ) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sign_in = self.sign_in_of(scope)?;
+        Some(self.cloud_sessions_with(sign_in.client?, sign_in.gateway))
     }
 }
 
@@ -1893,6 +2049,10 @@ fn host_binary() -> String {
 #[cfg(test)]
 #[path = "gateway_tools_key_tests.rs"]
 mod tools_key_tests;
+
+#[cfg(test)]
+#[path = "gateway_background_tests.rs"]
+mod background_tests;
 
 // These start a fake agent: a shell script (`write_fake_script`), Unix only.
 #[cfg(all(test, unix))]

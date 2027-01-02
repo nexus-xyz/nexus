@@ -242,6 +242,7 @@ pub mod shown_turns;
 pub mod side_chat;
 mod sign_in_prompt;
 pub mod sign_in_wait;
+pub mod sign_ins;
 pub mod signed_out;
 pub mod snooze;
 pub mod source_host;
@@ -498,6 +499,10 @@ pub trait Host: Send + Sync + 'static {
 
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {
+        None
+    }
+    /// The sign-ins it keeps for runs after a switch of organization ([`sign_ins`]). None: only the current one counts.
+    fn kept_sign_ins(&self) -> Option<&dyn sign_ins::KeptSignIns> {
         None
     }
     /// Whether the account signed in here is a person's, as on their own computer. A server's or a cloud machine's is not.
@@ -2721,7 +2726,7 @@ impl Workbench {
         } else {
             terminal::Terminals::default()
         };
-        terminals.context(&config.scope, host.session_choice_identity());
+        sign_ins::terminal_context(&terminals, &config.scope, &*host);
         let workbench = Workbench {
             inner: Arc::new(Inner {
                 #[cfg(all(test, unix))]
@@ -2912,9 +2917,7 @@ impl Workbench {
                 &current
             }
         };
-        self.inner
-            .terminals
-            .context(scope, self.inner.host.session_choice_identity());
+        sign_ins::terminal_context(&self.inner.terminals, scope, &*self.inner.host);
         if let Some(scope) = updated_scope {
             self.inner
                 .config
@@ -6835,7 +6838,8 @@ impl Workbench {
             marks: Mutex::default(),
             created: Mutex::default(),
             timers: Mutex::default(),
-            identity: self.inner.host.session_choice_identity(),
+            // A run in an organization the person switched away from acts as that organization's sign-in.
+            identity: sign_ins::identity_for_scope(self, record.scope.scope()),
             agent,
             via: record.summary.via,
             saved_provider: record.summary.provider.is_some(),
@@ -10385,12 +10389,13 @@ impl Workbench {
     }
 
     /// The scopes (organizations) with an agent running now, the current one or not. An agent keeps the token it
-    /// started with, so the app revokes a token only once its scope is gone from here.
+    /// started with, so the app revokes a token only once its scope is gone from here. Local ACP runs count too.
     pub fn live_scopes(&self) -> BTreeSet<String> {
-        self.all_live()
+        let built_in = self
+            .all_live()
             .into_iter()
-            .map(|(_, live)| live.scope.scope().to_owned())
-            .collect()
+            .map(|(_, live)| live.scope.scope().to_owned());
+        built_in.chain(self.inner.custom_processes.scopes()).collect()
     }
 
     pub fn cancel_update_restart(&self) {

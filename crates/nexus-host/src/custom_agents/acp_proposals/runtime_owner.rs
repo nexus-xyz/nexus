@@ -98,12 +98,14 @@ impl<A: Access> Adapter<A> {
         nexus_task::spawn_blocking(move || adapter.runtime_owner.wait_for_admissions())
             .await
             .map_err(|_| UNAVAILABLE)?;
-        self.control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .runs
-            .clear();
-        wb.drain_local_acp().await;
+        // The agents of the same person that go on under a sign-in it keeps stay ([`Access::held`]).
+        let live = {
+            let mut control = self.control.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let live = control.live_sessions();
+            control.runs.retain(|id, _| live.contains(id));
+            live
+        };
+        wb.drain_local_acp_but(&live).await;
         Ok(())
     }
 
@@ -423,6 +425,25 @@ impl<A: Access> Adapter<A> {
         let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
         let admitted = self.admission(installation)?;
         Ok(action(&admitted.scope, admitted.owner))
+    }
+
+    /// The owner of an agent of `scope` that goes on under a sign-in its person switched away from, while that sign-in
+    /// holds ([`nexus_workbench::sign_ins::KeptSignIns::with_kept_local_acp_owner`]). The account bound now counts too
+    /// while it is not current yet, or no longer: a switch binds the next one only after Gateway said whose it is.
+    pub fn with_kept_owner<T>(&self, scope: &str, action: impl FnOnce(LocalScope) -> T) -> Result<T, String> {
+        let installation = self.checked_installation()?;
+        let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;
+        let owner = {
+            let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
+            let bound = control.account.iter().filter(|account| account.scope == scope);
+            let kept = control.kept.get(scope).map(|(binding, _)| binding);
+            let mut held = bound.chain(kept).filter(|binding| binding.access.held());
+            held.find_map(AccountBinding::local_scope).ok_or(LOCAL_ONLY)?
+        };
+        if owner.installation != installation {
+            return Err(LOCAL_ONLY.into());
+        }
+        Ok(action(owner))
     }
 
     /// Publish an event while its owner is still signed in ([`nexus_workbench::Host::with_local_acp_publication`]).

@@ -1,15 +1,22 @@
 import { strict as assert } from 'node:assert'
-import type { ChildProcess } from 'node:child_process'
+import { type ChildProcess, execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { connect } from 'node:net'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import type { Page } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
 import WebSocket from 'ws'
 import { openPanel } from './panel'
 import { answerDialogs, call, type Checks, desk, killAndReopen, pause, said, secondLaunch, until, windows } from './lab'
+import { startSite } from './site'
+import { people } from '../fake/routes/account'
 import { hashOf } from '../hash'
+import { APP_ID } from '../../src/host/paths'
+import { newIdempotencyKey } from '../../src/shared/nexus-kit/idempotency-key'
 import { Client } from '../../src/shared/nexus-kit/protocol/client'
+import type { OperationName, Operations } from '../../src/shared/nexus-kit/protocol/types'
 
 const names = (page: Parameters<typeof call>[0]) => page.getByRole('navigation', { name: 'Sessions' })
 /** Playwright lets go of the process when it ends, so take it before. */
@@ -34,6 +41,80 @@ const reportsAre = async (page: Page, on: boolean) => {
   await page.getByRole('switch', { name: 'Send other error reports', checked: false }).waitFor()
 }
 const noTray = async (home: string, base: string) => (void home, { NEXUS_ELECTRON_TRAY: '0', NEXUS_ELECTRON_ENGINE_URL: `${base.replace('http', 'ws')}/engine` })
+
+// A switch of organization with the real engine, as dev/core-org-switch.ts has it without a window: `probe-agent.mjs`
+// plays Claude Code and calls the tools the engine gave its run. `NEXUS_HOST_BINARY` as there.
+const host = resolve(process.env.NEXUS_HOST_BINARY ?? 'resources/bin/nexus-host')
+const probeAgent = resolve('dev/probe-agent.mjs')
+/** The real engine in the app's own home, with the made-up `claude` first on its PATH. */
+const realEngine = async (home: string) => {
+  if (!existsSync(host)) throw new Error(`There is no ${host}. Set NEXUS_HOST_BINARY.`)
+  const bin = join(home, 'bin')
+  await mkdir(bin)
+  await writeFile(join(bin, 'claude'), `#!/bin/sh\nexec '${process.execPath}' '${probeAgent}' "$@"\n`, { mode: 0o755 })
+  return { NEXUS_HOST_BINARY: host, PATH: `${bin}${delimiter}${process.env.PATH}` }
+}
+/** The engine of the app, as its window talks to it: on its socket, with the engine's own key of this computer. */
+function engineIn(env: Record<string, string>) {
+  const data = env.NEXUS_DESKTOP_DATA_DIR!
+  const socket = [join(env.XDG_RUNTIME_DIR!, APP_ID, 'service.sock'), join(data, 'run', 'service.sock')].find(existsSync)!
+  const key = readFileSync(join(data, 'token'), 'utf8').trim()
+  const client = new Client({ client: { name: 'check', version: '0' }, tokens: async () => key }, {
+    open(events) {
+      const ws = new WebSocket('ws://localhost/', { perMessageDeflate: false, createConnection: () => connect(socket) })
+      ws.on('open', () => events.open()).on('message', (data) => events.text(String(data))).on('close', () => events.closed()).on('error', () => {})
+      return { send: (text) => ws.send(text), close: () => ws.close() }
+    },
+  })
+  const ask = <Name extends OperationName>(name: Name, args: Omit<Operations[Name]['args'], 'idempotencyKey'>) => client.call(name, { ...args, idempotencyKey: newIdempotencyKey() } as never) as Promise<Operations[Name]['answer']>
+  return { ask, close: () => client.close() }
+}
+type Probe = { n: number; app?: number; terminals?: string; browser?: string; terminal?: string }
+const probesIn = (home: string): Probe[] =>
+  existsSync(join(home, 'probes.jsonl')) ? readFileSync(join(home, 'probes.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as Probe) : []
+/** The agent calls its tools once more, and says "Probe <n> done." in its session. */
+async function probe(home: string, n: number) {
+  writeFileSync(join(home, `probe-${n}`), '')
+  return until(() => probesIn(home).find((one) => one.n === n) ?? assert.fail(`no answer to probe ${n}`), 30_000)
+}
+/** The run's tools work: `nexus_app` answers, its long command still runs, and `nexus_browser` sees the session's tab
+ *  (by its id: the agent was not let on the site, so it is not told the address). */
+function works(answer: Probe, tab: string, when: string) {
+  assert.equal(answer.app, 200, `${when}: nexus_app refused the run: ${answer.terminals}`)
+  assert.match(answer.terminals ?? '', /sleep 600/, `${when}: the long command is gone: ${answer.terminals}`)
+  assert.doesNotMatch(answer.terminals ?? '', /"(exited|stopped|killed)"/, `${when}: the long command ended: ${answer.terminals}`)
+  assert.ok(answer.browser?.includes(`\\"tab\\":\\"${tab}\\"`), `${when}: nexus_browser does not see the tab ${tab}: ${answer.browser}`)
+}
+/** The made-up agents that run for this home. */
+const agentsOf = (home: string) =>
+  readdirSync('/proc').filter((pid) => {
+    try {
+      const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+      return command.includes(probeAgent) && command.includes('--input-format') && readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`HOME=${home}`)
+    } catch {
+      return false
+    }
+  }).length
+/** The session's Browser tabs, as main has them. */
+const tabsOf = async (page: Page, session: string) => (await call(page, 'app.web.watch', { session, on: true }))?.tabs.map(({ id, url }) => `${id} ${url}`) ?? []
+/** The whole screen, websites too, which the page's own pictures do not show. */
+const picture = (name: string) => {
+  const folder = 'out/org-switch-electron'
+  execFileSync('mkdir', ['-p', folder])
+  execFileSync('import', ['-window', 'root', '-crop', '1280x820+0+0', '+repage', `${folder}/${name}.png`])
+}
+/** Picks an organization in the person menu, as the person does. */
+async function pickIn(page: Page, name: string) {
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Sam Example/ }).click()
+  await page.getByRole('menuitemcheckbox', { name: new RegExp(`^${name}`) }).click()
+}
+/** The app is in `org`, and the person menu has settled there. */
+const isIn = (page: Page, org: string) =>
+  until(async () => {
+    const { auth } = await call(page, 'host.state')
+    assert.equal(auth.status === 'signed-in' && auth.account.org, org)
+  }, 30_000)
+const silent = (app: ElectronApplication) => app.evaluate(({ shell }) => void (shell.openExternal = () => Promise.resolve()))
 
 /** One running copy, windows, the tray, quitting and crashes. */
 export const life: Checks = {
@@ -96,6 +177,109 @@ export const life: Checks = {
       await names(page).getByText('Fix the login redirect').first().waitFor()
       await open()
       await words.waitFor()
+    },
+  },
+
+  'a switch to another organization of the same person and back: the engine never starts over, the shell stays, the Browser keeps its tab and the agent its tools; another person stops them': {
+    env: realEngine,
+    run: async ({ app, page, home, env, fake, base }) => {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setBounds({ x: 0, y: 0, width: 1280, height: 820 }))
+      // Each state of the engine that the window hears.
+      await page.evaluate(() => {
+        const seen: string[] = ((globalThis as { engineStates?: string[] }).engineStates = [])
+        ;(window.nexus!.on as (event: string, listen: (view: { state: string }) => void) => void)('local.state', (view) => seen.push(view.state))
+      })
+      const states = () => page.evaluate(() => (globalThis as { engineStates?: string[] }).engineStates ?? [])
+      const neverStarted = async (when: string) => assert.deepEqual((await states()).filter((state) => state !== 'ready'), [], `${when}: the engine started over: ${(await states()).join(' → ')}`)
+      await until(async () => assert.equal((await call(page, 'host.state')).local.state, 'ready'), 60_000)
+      const engine = engineIn(env)
+      const site = await startSite()
+      try {
+        // An agent at work, in a project of the person's.
+        const folder = join(home, 'oven')
+        await mkdir(folder)
+        const { project } = await engine.ask('addProject', { folder, picked: true })
+        const { row } = await engine.ask('createSession', { project: project.id, text: 'work with the tools', agent: 'claude', provider: 'subscription:claude:own', worktree: false })
+        const session = row.id
+        await until(() => probesIn(home).find((one) => one.n === 0) ?? assert.fail('the agent did not start its tools'), 60_000)
+        assert.match(probesIn(home)[0]!.terminal ?? '', /oven|running|sleep/i, `the long command did not start: ${JSON.stringify(probesIn(home)[0])}`)
+
+        // The person opens its session and a page in its Browser.
+        await page.evaluate((id) => void (location.hash = `/session/${id}`), session)
+        await page.locator('main').getByText('work with the tools', { exact: true }).last().waitFor()
+        const address = page.getByRole('textbox', { name: 'Address', exact: true })
+        // A key pressed while the page still comes in is lost.
+        await until(async () => {
+          if (!(await address.count())) await page.keyboard.press('Control+Shift+B')
+          await address.waitFor({ timeout: 2_000 })
+        }, 15_000)
+        await address.fill(`${site.url}/`)
+        await address.press('Enter')
+        const tabs = await until(async () => {
+          const tabs = await tabsOf(page, session)
+          assert.match(tabs.join(), new RegExp(`^\\w+ ${site.url}/$`))
+          return tabs
+        })
+        const tab = tabs[0]!.split(' ')[0]!
+        works(await probe(home, 1), tab, 'before the switch')
+        await page.getByText('Probe 1 done.').waitFor()
+        picture('1-session-with-a-tab')
+
+        // The shell's sidebar, marked: a shell drawn again has none.
+        const sidebar = page.getByRole('navigation', { name: 'Main' })
+        await sidebar.evaluate((node) => void Object.assign(node, { checkMark: 'before the switch' }))
+        const marked = () => sidebar.evaluate((node) => (node as unknown as { checkMark?: string }).checkMark)
+
+        // To Beta Labs. Gateway answers slowly, so the menu can be seen while the app moves.
+        const world = await fake.world(base)
+        world.restDelay = 1_500
+        await pickIn(page, 'Beta Labs')
+        await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Sam Example/ }).click()
+        await page.getByRole('menuitemcheckbox', { name: /^Beta Labs/, checked: true, disabled: true }).waitFor()
+        await pause(400)
+        picture('2-menu-while-moving')
+        await page.keyboard.press('Escape')
+        await isIn(page, 'org_beta')
+        world.restDelay = undefined
+        await neverStarted('the switch away')
+        // A session is the organization's own: the window goes to New session there (src/renderer/src/models/navigation/journal.ts).
+        await until(async () => assert.equal(await hashOf(page), '#/'))
+        assert.equal(await marked(), 'before the switch', 'the shell was drawn again')
+        works(await probe(home, 2), tab, 'in the other organization')
+        assert.deepEqual(await tabsOf(page, session), tabs, 'the Browser lost its tab')
+        // The organization left says that its agent works.
+        await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Sam Example/ }).click()
+        await page.getByRole('menuitemcheckbox', { name: /^Acme.*1 running/ }).waitFor({ timeout: 15_000 })
+        await pause(300)
+        picture('3-away-with-1-running')
+        await page.keyboard.press('Escape')
+
+        // And back, to the same page.
+        await pickIn(page, 'Acme')
+        await isIn(page, 'org_acme')
+        await neverStarted('the switch back')
+        assert.equal(await marked(), 'before the switch', 'the shell was drawn again')
+        await page.evaluate((id) => void (location.hash = `/session/${id}`), session)
+        works(await probe(home, 3), tab, 'back in its organization')
+        await page.getByText('Probe 3 done.').waitFor()
+        assert.equal(await hashOf(page), `#/session/${session}`)
+        assert.deepEqual(await tabsOf(page, session), tabs, 'the Browser lost its tab')
+        await pause(400)
+        picture('4-back-on-the-session')
+        await neverStarted('back on the session')
+
+        // Another person signs in: the agent of the one before stops, and their Browser closes.
+        assert.equal(agentsOf(home), 1)
+        people(world).next = { id: 'u_ana', name: 'Ana Lima', email: 'ana@example.com' }
+        await silent(app)
+        await call(page, 'auth.signIn', {})
+        await until(() => assert.equal(agentsOf(home), 0, 'the agent of the one before works on'), 30_000)
+        await until(async () => assert.deepEqual(await tabsOf(page, session), [], 'the Browser of the one before is still there'))
+      } finally {
+        engine.close()
+        site.close()
+        writeFileSync(join(home, 'probe-end'), '')
+      }
     },
   },
 

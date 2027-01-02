@@ -6,6 +6,7 @@ import { log } from '../log'
 import { openOutside, webUrl } from '../security'
 import { picture } from '../pictures'
 import { isChanged, watchChanges } from './page'
+import { person } from '../news'
 import { websites } from './partition'
 import { mayLoad, maySleep, siteOf } from './rules'
 
@@ -57,9 +58,10 @@ export class Tab {
   /** The address of a page that did not load. */
   failed: string | null = null
 
-  constructor(options?: WebContentsViewConstructorOptions, readonly id = randomUUID().slice(0, 8)) {
+  /** `who`: whose store of websites it uses (./partition.ts): that of its Browser. */
+  constructor(who: string | null, options?: WebContentsViewConstructorOptions, readonly id = randomUUID().slice(0, 8)) {
     // A tab that a page opened comes with its web contents, and keeps its link to the opener.
-    this.view = new WebContentsView({ ...options, webPreferences: { ...options?.webPreferences, ...pageRules() } })
+    this.view = new WebContentsView({ ...options, webPreferences: { ...options?.webPreferences, ...pageRules(who) } })
     this.view.setBackgroundColor('#ffffff')
     this.view.setBounds({ x: 0, y: 0, ...UNSEEN })
   }
@@ -81,9 +83,9 @@ export class Tab {
     return { id: this.id, url: this.url, title: this.contents.getTitle(), icon: this.icon, loading: this.contents.isLoadingMainFrame(), error: this.error, back: navigationHistory.canGoBack(), forward: navigationHistory.canGoForward(), agent }
   }
 }
-const pageRules = () =>
+const pageRules = (who: string | null) =>
   ({
-    session: websites(),
+    session: websites(who),
     sandbox: true,
     contextIsolation: true,
     nodeIntegration: false,
@@ -132,6 +134,9 @@ export class Browser {
   #soon: NodeJS.Timeout | undefined
   #letGo = () => {}
 
+  /** Whose it is: the person and organization it began in. A switch to another organization of theirs leaves it there. */
+  readonly who = person()
+
   constructor(
     readonly session: string,
     private readonly hooks: Hooks,
@@ -165,7 +170,7 @@ export class Browser {
       this.hooks.notice(this, `${MOST_TABS} tabs are open. Close one to open another.`)
       return null
     }
-    const tab = this.#add(new Tab(), front)
+    const tab = this.#add(new Tab(this.who), front)
     if (url) this.go(tab, url)
     return tab
   }
@@ -215,7 +220,7 @@ export class Browser {
   /** Tabs of an earlier run. None loads before it is looked at. */
   restore(urls: string[], active: number) {
     for (const url of urls) {
-      const tab = new Tab()
+      const tab = new Tab(this.who)
       tab.asleep = { url, title: '' }
       this.#watch(tab)
       this.tabs.push(tab)
@@ -252,7 +257,7 @@ export class Browser {
   }
   /** The same tab with a view that has nothing loaded, and so no process. */
   #rest(tab: Tab) {
-    const next = new Tab(undefined, tab.id)
+    const next = new Tab(this.who, undefined, tab.id)
     next.asleep = { url: tab.url, title: tab.contents.getTitle(), history: historyOf(tab) }
     next.icon = tab.icon
     this.#watch(next)
@@ -295,13 +300,13 @@ export class Browser {
       // A window with a size of its own is a sign-in or a payment that talks to this page: it keeps its opener.
       if (disposition === 'new-window') {
         if (this.#popups.size >= MOST_POPUPS) return { action: 'deny' }
-        return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, parent: this.holder ?? undefined, autoHideMenuBar: true, title: siteOf(url), webPreferences: pageRules() } }
+        return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, parent: this.holder ?? undefined, autoHideMenuBar: true, title: siteOf(url), webPreferences: pageRules(this.who) } }
       }
       if (this.tabs.length >= MOST_TABS || postBody) return { action: 'deny' }
       return {
         action: 'allow',
         createWindow: (options) => {
-          const next = this.#add(new Tab(options), disposition !== 'background-tab')
+          const next = this.#add(new Tab(this.who, options), disposition !== 'background-tab')
           // The agent's own click opened it: the agent may use it, where Nexus's gate allows.
           next.used = tab.used
           next.person = tab.person

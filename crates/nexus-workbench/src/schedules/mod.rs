@@ -765,12 +765,15 @@ impl Workbench {
         input: impl FnOnce(Option<&Schedule>) -> std::result::Result<ScheduleInput, Unfit>,
         created_by: Option<String>,
     ) -> std::result::Result<ScheduleView, Unfit> {
-        let scope = self.config().scope;
+        let scope = self.schedule_home(created_by.as_deref());
         let now = self.config().schedule_clock.now();
         let store = self.store();
         let previous = match id {
             Some(id) => {
-                let known = store.listed_schedule(id)?.filter(|(owner, _)| self.in_scope(owner));
+                // Only in the organization it is filed in.
+                let known = store
+                    .listed_schedule(id)?
+                    .filter(|(owner, _)| owner.scope() == scope && self.in_scope(owner));
                 let (_, previous) = known.ok_or_else(Unfit::gone)?;
                 if previous.newer {
                     return Err(Unfit::argument("schedule", NEWER));
@@ -818,19 +821,57 @@ impl Workbench {
         Ok(self.schedule_view(schedule))
     }
 
-    /// Whose a schedule that is made now in `scope` is.
+    /// The organization a schedule made now is filed in: the one shown, or, for one an agent adds (`created_by`), the
+    /// organization of the agent's own session, which may be one the person switched away from while its runs go on.
+    fn schedule_home(&self, created_by: Option<&str>) -> String {
+        let caller = created_by.and_then(|caller| self.reader().thread(caller).ok().flatten());
+        match caller.filter(|caller| crate::sign_ins::in_run_scope(self, &caller.scope)) {
+            Some(caller) => caller.scope.scope().to_owned(),
+            None => self.config().scope,
+        }
+    }
+
+    /// Whose a schedule that is made now in `scope` is: the person signed in to it, whose sign-in may be one kept for
+    /// an organization they switched away from ([`Self::identity_for_scope`]).
     fn schedule_maker(&self, scope: String) -> SessionOwner {
-        let maker = match crate::session_scope::SessionScope::decode(&scope).is_local() {
-            true => Maker::Anyone,
-            false => self.viewer().maker(),
+        let maker = if crate::session_scope::SessionScope::decode(&scope).is_local() {
+            Maker::Anyone
+        } else if self.in_org(&scope) || !self.inner.host.signs_in_a_person() {
+            self.viewer().maker()
+        } else {
+            let identity = crate::sign_ins::identity_for_scope(self, &scope);
+            self.reader().viewer(identity.as_deref()).maker()
         };
         SessionOwner::new(scope, maker)
     }
 
-    /// How many schedules the person has in `scope`.
+    /// How many schedules the person has in `scope`, the organization shown or one whose runs go on.
     fn kept_schedules(&self, store: &crate::store::Store, scope: &str) -> Result<usize> {
         let schedules = store.listed_schedules(scope)?;
-        Ok(schedules.iter().filter(|(owner, _)| self.in_scope(owner)).count())
+        Ok(schedules
+            .iter()
+            .filter(|(owner, _)| crate::sign_ins::in_run_scope(self, owner))
+            .count())
+    }
+
+    /// The person's schedules in `scope`, oldest first: the organization shown, or one the person switched away from
+    /// whose runs go on, for an agent there ([`Self::in_run_scope`]).
+    pub(crate) fn schedules_in(&self, scope: &str) -> Result<Vec<ScheduleView>> {
+        let mut schedules = self.store().listed_schedules(scope)?;
+        schedules.retain(|(owner, _)| crate::sign_ins::in_run_scope(self, owner));
+        Ok(schedules
+            .into_iter()
+            .map(|(_, schedule)| self.schedule_view(schedule))
+            .collect())
+    }
+
+    /// Schedule `id` in `scope`, as [`Self::schedules_in`] finds it.
+    pub(crate) fn schedule_in(&self, scope: &str, id: &str) -> Result<Schedule> {
+        let found = self.store().listed_schedule(id)?;
+        found
+            .filter(|(owner, _)| owner.scope() == scope && crate::sign_ins::in_run_scope(self, owner))
+            .map(|(_, schedule)| schedule)
+            .ok_or_else(|| GONE.to_string())
     }
 
     /// Deletes schedule `id`. One that moved to a local bot is refused ([`MOVED`]): its bot would run on, unlisted.

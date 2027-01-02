@@ -60,8 +60,9 @@ export type HostToMain =
   | { kind: 'news'; news: News }
   /** The person's bots (src/shared/botWatch.ts). Said when something of them changed. */
   | { kind: 'bots'; news: BotsNews }
-  /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. */
-  | { kind: 'account'; scope: string | null; fresh: boolean }
+  /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. `moved`: the
+   *  same person went to another organization of theirs, and what works for them goes on. */
+  | { kind: 'account'; scope: string | null; fresh: boolean; moved: boolean }
   | { kind: 'agents-stopped' }
   /** Answers `film-place`. Null: it is not on this computer. */
   | { kind: 'film-place'; id: number; place: FilmPlace | null }
