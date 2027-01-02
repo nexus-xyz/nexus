@@ -277,10 +277,19 @@ impl LocalAgentT for Codex {
     /// No `history.jsonl` and no telemetry. Its app server keeps no rollout when the thread starts `ephemeral`, which
     /// the session's driver asks for. Codex 0.180 has no `disable_response_storage` any more.
     /// On the plan, the launch's `otel.exporter` would still send each call's usage, so the run gets none: the launch's
-    /// `otel.*` overrides go, and `otel.exporter="none"` also wins over the person's own `config.toml`.
+    /// `otel.*` overrides go, and each exporter is `"none"`, which also wins over the person's own `config.toml`. The
+    /// trace and metrics exporters do not follow `otel.exporter` (metrics go to Statsig by default). Its analytics and
+    /// `/feedback` uploads, which can attach the session's logs, are off too.
     fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> Result<(), &'static str> {
         crate::incognito::without_overrides(run.args, "otel.");
-        let overrides = ["history.persistence=\"none\"", "otel.exporter=\"none\""];
+        let overrides = [
+            "history.persistence=\"none\"",
+            "otel.exporter=\"none\"",
+            "otel.trace_exporter=\"none\"",
+            "otel.metrics_exporter=\"none\"",
+            "analytics.enabled=false",
+            "feedback.enabled=false",
+        ];
         let flags = overrides
             .iter()
             .flat_map(|value| ["-c".to_string(), (*value).to_string()]);

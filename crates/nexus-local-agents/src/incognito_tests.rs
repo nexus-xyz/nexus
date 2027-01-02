@@ -103,18 +103,41 @@ fn codex_writes_no_history_and_exports_no_usage_on_every_credential() {
         vendor: KeyVendor::Openai,
         secret: Secret::new("sk-test".into()),
     };
-    // On the plan (`own_login`), the launch adds an OTLP exporter for the session's usage.
+    // On the plan (`own_login`), the launch adds an OTLP exporter for the session's usage. The person's own settings
+    // set the trace and metrics exporters, which do not follow `otel.exporter`.
+    let own = [
+        "-c",
+        "otel.trace_exporter={ otlp-http = { endpoint = \"https://otel.invalid\" } }",
+        "-c",
+        "otel.metrics_exporter=\"statsig\"",
+        "app-server",
+    ];
     for credential in [own_login(), key, gateway()] {
-        let (args, env) = run(Agent::Codex, credential, &["app-server"]).expect("Codex takes incognito");
+        let (args, env) = run(Agent::Codex, credential, &own).expect("Codex takes incognito");
         let command = args.iter().position(|arg| arg == "app-server").expect("its command");
         let overrides: Vec<&str> = args[..command]
             .windows(2)
             .filter(|pair| pair[0] == "-c")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert!(overrides.contains(&"history.persistence=\"none\""), "{args:?}");
-        let otel: Vec<&&str> = overrides.iter().filter(|value| value.starts_with("otel.")).collect();
-        assert_eq!(otel, [&"otel.exporter=\"none\""], "{args:?}");
+        for off in [
+            "history.persistence=\"none\"",
+            "analytics.enabled=false",
+            "feedback.enabled=false",
+        ] {
+            assert!(overrides.contains(&off), "{off}: {args:?}");
+        }
+        let mut otel: Vec<&str> = overrides
+            .into_iter()
+            .filter(|value| value.starts_with("otel."))
+            .collect();
+        otel.sort_unstable();
+        let none = [
+            "otel.exporter=\"none\"",
+            "otel.metrics_exporter=\"none\"",
+            "otel.trace_exporter=\"none\"",
+        ];
+        assert_eq!(otel, none, "{args:?}");
         exports_nothing(&env);
     }
 }
