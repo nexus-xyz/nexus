@@ -1,49 +1,52 @@
 import { useQuery } from '@tanstack/react-query'
+import { Trash2 } from 'lucide-react'
 import { type FormEvent, useRef, useState } from 'react'
 import type { GatewayProject } from '@shared/rest/projects'
-import { confirm, FormRow, Loaded, Row, Section, useSave } from '@/features/settings'
+import { confirm, FormRow, Loaded, Row, Section, Status, useSave } from '@/features/settings'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { age } from '@/lib/format'
-import { Button, Input } from '@/ui'
-import { secretNameOf, secretNameOk, who } from './words'
+import { Button, IconButton, Input } from '@/ui'
+import { Head } from './Head'
+import { namedIn, secretNameOf, secretNameOk, who } from './words'
 
 /** Names only: no route gives a value back. */
 export function Secrets({ project }: { project: GatewayProject }) {
   const secrets = useQuery({ queryKey: ['project-secrets', project.id], queryFn: () => call('projects.secrets', { project: project.id }), retry: false })
   const people = useQuery({ queryKey: ['project-candidates'], queryFn: () => call('projects.candidates'), retry: false }).data
   const [editing, setEditing] = useState<string>()
+  // Only a hint on the rows: a script can also read a secret in a way this doesn't see.
+  const script = useQuery({ queryKey: ['project-setup', project.id], queryFn: () => call('projects.setup', { project: project.id }), retry: false }).data?.script ?? ''
   return (
-    <Loaded query={secrets} what="the secrets">
-      {(rows) => (
-        <Section
-          title={rows.length === 1 ? '1 secret' : `${rows.length} secrets`}
-          hint="Sessions get them as environment variables. No one can view a saved value, not even admins."
-          action={project.admin && editing === undefined && <Button size="sm" onClick={() => setEditing('')}>Add a secret</Button>}
-        >
-          {editing !== undefined && <Edit key={editing} project={project.id} name={editing} onDone={() => setEditing(undefined)} />}
-          {rows.map(({ name, by, at }) => (
+    <>
+      <Head title="Secrets" hint="Cloud sessions get them as environment variables. No one can view a saved value, not even admins." action={project.admin && editing === undefined && <Button size="sm" onClick={() => setEditing('')}>Add a secret</Button>} />
+      <Loaded query={secrets} what="the secrets">
+        {(rows) => (
+          <Section title={rows.length === 1 ? '1 secret' : `${rows.length} secrets`}>
+            {editing !== undefined && <Edit key={editing} project={project.id} name={editing} onDone={() => setEditing(undefined)} />}
+            {rows.map(({ name, by, at }) => (
             <Row key={name} label={<span className="font-hint">{name}</span>} hint={[by && `Changed by ${who(people?.find(({ id }) => id === by), { id: by })}`, at !== undefined && age(at, now())].filter(Boolean).join(' · ')}>
+              {namedIn(script, name) && <Status>Named in setup</Status>}
               {project.admin && (
                 <>
                   <Button size="sm" aria-label={`Replace ${name}`} onClick={() => setEditing(name)}>
                     Replace
                   </Button>
-                  <Button
+                  <IconButton
+                    icon={Trash2}
                     size="sm"
-                    aria-label={`Delete ${name}`}
-                    onClick={() => confirm({ title: `Delete ${name}?`, body: `New sessions in ${project.name} won't get it. If the project's setup uses it, the next setup check will fail. This can't be undone.`, action: 'Delete', danger: true, run: () => call('projects.removeSecret', { project: project.id, name }) })}
-                  >
-                    Delete
-                  </Button>
+                    label={`Delete ${name}`}
+                    onClick={() => confirm({ title: `Delete ${name}?`, body: `New sessions in ${project.name} won't get it.${namedIn(script, name) ? " The project's setup script names it, so the next setup check may fail." : ''} This can't be undone.`, action: 'Delete', danger: true, run: () => call('projects.removeSecret', { project: project.id, name }) })}
+                  />
                 </>
               )}
             </Row>
           ))}
           {rows.length === 0 && editing === undefined && <Row label={`No secrets in ${project.name} yet`} />}
-        </Section>
-      )}
-    </Loaded>
+          </Section>
+        )}
+      </Loaded>
+    </>
   )
 }
 

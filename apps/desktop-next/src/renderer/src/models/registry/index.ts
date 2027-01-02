@@ -186,8 +186,6 @@ export interface Slots {
   'session.tray': { session: string }
   /** The right end of the message box, left of Stop and Send: 28 px buttons, such as the microphone. `session` is absent on the home screen. */
   'composer.tools': { draft: string; session?: string }
-  /** Above the side pane's Agents tool. */
-  'pane.agents': { session: string }
   /** On New session, for the project on this computer that it starts in: what has to be asked about it first. */
   'home.setup': { project: string; agent: string }
   /** Under the home screen's composer. */

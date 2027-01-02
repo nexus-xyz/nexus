@@ -13,6 +13,7 @@ import { linksIn, openLinks } from './links'
 import { AUTOSTART, startLogin } from './login'
 import { buildMenu } from './menu'
 import { agentsStopped, atWorkSaid, setPerson, takeNews } from './news'
+import { takeBots } from './botNews'
 import { namesOf } from './names'
 import { dropNotices, startNotify } from './notify'
 import { dropPanel, startPanel, togglePanel } from './panel'
@@ -105,6 +106,7 @@ function start() {
       windows: pageWindows,
       hear(message) {
         if (message.kind === 'news') takeNews(message.news)
+        else if (message.kind === 'bots') takeBots(message.news)
         else if (message.kind === 'agents-stopped') agentsStopped()
         else if (message.kind === 'at-work') atWorkSaid(message.count)
         else if (message.kind === 'tool') runTool(message)

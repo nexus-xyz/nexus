@@ -4,7 +4,6 @@ import { ExternalLink, Maximize2, Minimize2, X } from 'lucide-react'
 import { useIsIde } from '@/models/ide'
 import { closePane, setMaximized, setSessionPaneWidth, useMaximized, useSessionPaneWidth } from '@/models/pane'
 import { part, tools } from '@/models/registry'
-import { Slot } from '@/models/registry/Slot'
 import { PANE, setPaneWidth, usePhone, useSettings } from '@/models/settings'
 import { bringBack, detach, DETACHABLE, isElsewhere, showElsewhere, useElsewhere } from '@/models/workbench/detach'
 import { pauseFollowing, seen } from '@/models/workbench/follow'
@@ -105,12 +104,9 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
               }
             />
           ) : (
-            <>
-              {tool === 'agents' && <Slot name="pane.agents" session={session} />}
-              <div>
-                <Suspense>{Tool && <Tool key={session} session={session} />}</Suspense>
-              </div>
-            </>
+            <div>
+              <Suspense>{Tool && <Tool key={session} session={session} />}</Suspense>
+            </div>
           )}
         </div>
           </>

@@ -27,11 +27,12 @@ vi.mock('electron', () => ({
 }))
 vi.mock('./news', () => ({ onNews: (heard: typeof hear) => (hear = heard), person: () => who, sessions: () => [ended] }))
 vi.mock('./host', () => ({ tell() {} }))
-vi.mock('./prefs', () => ({ prefs: () => ({ notify: { sessions: true, servers: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] } }), setPrefs() {} }))
+vi.mock('./prefs', () => ({ prefs: () => ({ notify: { sessions: true, servers: true, bots: true, needsYou: true, finished: true, failed: true, pull: 'untaken', pausedUntil: null, muted: [] } }), setPrefs() {} }))
 vi.mock('./windows', () => ({ appWindows: () => windows, ask() {}, lookingAt: () => false, tellFront: (said: { title: string }) => front.push(said.title) }))
 
 const ended = { id: 's9', title: 'Bread', server: 'local', project: null, busy: false, waiting: 0, prompts: [], settling: false, child: false, archived: false }
 const { dropNotices, startNotify, tellMessage, tellOfAsk, tellPull } = await import('./notify')
+const { takeBots } = await import('./botNews')
 startNotify()
 
 /** A window at `route`. A hidden one can still say it has the focus. */
@@ -44,6 +45,15 @@ beforeEach(() => {
 })
 
 describe('notifications', () => {
+  it('tells of a bot that newly waits, and takes it back once it is answered', () => {
+    const bot = (asks: { id: string; kind: 'decision'; summary: string }[]) => ({ loaded: true, bots: [{ id: 'b1', name: 'Triage', avatar: '', company: false, status: asks.length ? ('you' as const) : ('idle' as const), asks, error: null }] })
+    takeBots(bot([]))
+    takeBots(bot([{ id: 'run:r1', kind: 'decision', summary: 'Close issue 12?' }]))
+    expect(made).toEqual([{ title: 'Triage', closed: false }])
+    takeBots(bot([]))
+    expect(made).toEqual([{ title: 'Triage', closed: true }])
+  })
+
   it('keeps the Browser’s question while the lists change', () => {
     tellOfAsk('s1', 'The agent wants to use the Browser.')
     hear({ loaded: { local: true, cloud: true, nexus: true }, sessions: [] })

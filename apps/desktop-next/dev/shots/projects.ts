@@ -65,12 +65,30 @@ export default {
       await name.fill('oops')
       await name.press('Escape')
       if ((await name.inputValue()) !== 'handbook') throw new Error('Escape did not put the name back')
+      // Each fact of the overview opens its own page.
+      await page.getByRole('region', { name: 'Ready for new sessions' }).getByRole('button', { name: /Secrets/ }).waitFor()
+    },
+  },
+  repositories: {
+    path: at('repositories'),
+    run: async (page) => {
       await page.getByRole('combobox', { name: 'Add a repository' }).click()
       await page.getByRole('option', { name: 'acme/api' }).click()
       await page.getByLabel('Branch of acme/api').waitFor()
+      await page.getByRole('button', { name: 'More for acme/api' }).click()
+      await page.getByRole('menuitem', { name: 'Open on GitHub' }).waitFor()
     },
   },
-  'general-narrow': { path: at('general'), size: [900, 700], run: (page) => page.getByLabel('Branch of acme/docs').waitFor() },
+  // The list of pages steps aside for a menu over the page.
+  'general-narrow': {
+    path: at('repositories'),
+    size: [900, 700],
+    run: async (page) => {
+      await page.getByLabel('Branch of acme/docs').waitFor()
+      await page.getByRole('combobox', { name: 'Project settings page' }).waitFor()
+      if (await page.getByRole('navigation', { name: 'Project settings' }).isVisible()) throw new Error('The list of pages takes the narrow page')
+    },
+  },
   members: {
     path: at('members'),
     run: async (page) => {
@@ -87,7 +105,7 @@ export default {
     run: async (page) => {
       await page.getByText('Only a project admin can change these.').waitFor()
       if (!(await page.getByLabel('Project name').isDisabled())) throw new Error('A member can type a new name')
-      await page.getByRole('tab', { name: 'Setup' }).click()
+      await page.getByRole('navigation', { name: 'Project settings' }).getByRole('button', { name: 'Setup', exact: true }).click()
       await page.getByText('Only a project admin can change these.').waitFor()
     },
   },
@@ -213,7 +231,15 @@ export default {
       await page.getByRole('textbox').filter({ hasText: 'npm run db:migrate' }).waitFor()
     },
   },
-  instructions: { path: at('instructions'), run: (page) => page.getByText('Write in short sentences.').waitFor() },
+  instructions: {
+    path: at('instructions'),
+    run: async (page) => {
+      await page.getByText('Write in short sentences.').waitFor()
+      await page.getByRole('button', { name: 'Draft in a session' }).waitFor()
+    },
+  },
+  // The list says which secret the setup script reads.
+  'secrets-named': { path: at('secrets'), run: (page) => page.getByRole('button', { name: /^Delete / }).first().waitFor() },
   new: {
     run: async (page) => {
       await open(page)

@@ -3,6 +3,7 @@ import { applyGlass } from './glass'
 import { setAuth, useAccount } from './account'
 import { setLocal, takeCloudOff, useCloudOff } from './connection'
 import { startDesktop } from './desktop'
+import { startBotAttention } from './botAttention'
 import { surface } from './surface'
 import { restoreHere } from './interface'
 import { startWeb } from './web'
@@ -84,6 +85,7 @@ export function startModels() {
     wakeSidebar()
   })
   startDesktop()
+  if (surface === 'app') startBotAttention()
   if (surface === 'app' && platform().has.desktop) void import('./errors/take').then((m) => m.takeErrors(), () => {})
   // Once the app rests: it adds nothing to the start.
   if (surface === 'app' && !platform().has.desktop) requestIdleCallback(() => void import('./activity').then((m) => m.startActivity(), () => {}))

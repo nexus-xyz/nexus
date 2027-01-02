@@ -181,6 +181,38 @@ html[data-phone="keyboard"] main:has(textarea[data-composer]:not(:placeholder-sh
     overflow var(--revealed) allow-discrete;
 }
 
+/*
+ * A menu row's detail that is one thing at rest and another while the row is highlighted (features/plans/MenuPlans.tsx).
+ * One folds away while the other folds out, with the same time, so the row grows or shrinks instead of jumping. Folded,
+ * it is hidden from the accessibility tree too; `visibility` stays visible until its fold ends.
+ */
+.highlight-fold {
+  display: block;
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  transition:
+    height var(--reveal-out),
+    opacity var(--reveal-out),
+    visibility var(--reveal-out);
+  [data-highlighted] & {
+    transition:
+      height var(--reveal),
+      opacity var(--reveal),
+      visibility var(--reveal);
+  }
+}
+.highlight-fold[data-shows='highlighted'],
+[data-highlighted] .highlight-fold[data-shows='rest'] {
+  height: 0;
+  opacity: 0;
+  visibility: hidden;
+}
+[data-highlighted] .highlight-fold[data-shows='highlighted'] {
+  height: auto;
+  opacity: 1;
+  visibility: visible;
+}
+
 .collapse-box[data-fades] {
   overflow: clip;
   transition: height var(--flow);

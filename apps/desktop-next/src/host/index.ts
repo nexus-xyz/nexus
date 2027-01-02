@@ -20,6 +20,7 @@ import type { HostContext } from './context'
 import { bridge, cutsWindows, TOKEN_EXPIRED } from './core'
 import { installedLatex } from './latex/installed'
 import { LocalService, wsTransport } from './local'
+import { localTurns } from './localBots'
 import { log, toMain } from './log'
 import { NexusAgent, serveHere } from './nexus'
 import { dataDir, INSTALLED_ID, installedAppThere, installedDataDir, tookPlace } from './paths'
@@ -31,6 +32,7 @@ import { SealOff, sealWith } from './sealed'
 import { readSettings } from './settings'
 import { serveSpeech } from './speech'
 import { NewsWatch } from './watch'
+import { BotWatch, restReads } from '@shared/botWatch'
 
 // The host utility process. It owns every socket and the sign-in, so the renderer stays a sandboxed page that never
 // sees a token. Each window talks to it over its own MessagePort. It answers three things: its own calls (./rpc),
@@ -40,6 +42,7 @@ interface Host {
   context: HostContext
   open(server: CoreServerName, port: MessagePortMain): void
   news: NewsWatch
+  bots: BotWatch
 }
 
 const ports = new Map<number, MessagePortMain>()
@@ -119,7 +122,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     process.once('exit', () => compiler.stopNow())
     return compiler
   })
-  const context: HostContext = { auth, local, plans, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
+  const localBots = localTurns(auth, local)
+  const context: HostContext = { auth, local, plans, bots: localBots, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), botNews: () => bots.now(), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
   const open: Record<CoreServerName, Set<(code: number | null) => void>> = { local: new Set(), cloud: new Set(), nexus: new Set() }
@@ -141,6 +145,14 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const own = () => restored.then(() => nexus.server())
 
   const news = new NewsWatch(appVersion, (open) => wsTransport(async () => open()), (news) => toMain({ kind: 'news', news }), (tool) => toMain(tool))
+  const bots = new BotWatch(
+    (news) => {
+      toMain({ kind: 'bots', news })
+      broadcast('host.bots', news)
+    },
+    (message) => log('warn', message),
+  )
+  const botReads = restReads((method, params) => answer(method, params, context))
   /** Main keeps each person's websites and notifications apart by this. */
   let was: string | null | undefined
   let wasPerson: string | null = null
@@ -158,6 +170,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     wasPerson = person
     nexus.turnTo(scope)
     cloud.turnTo(scope)
+    // A computer without a Nexus account has no bots.
+    bots.turnTo(scope && !auth.goesWithout ? botReads : undefined)
     endAll('nexus')
     if (scope) news.start('cloud', cloud.core)
     else news.stop('cloud')
@@ -186,6 +200,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     if (restoring) return
     broadcast('auth.state', state)
     void plans.settle()
+    localBots.poke()
     endAll('cloud')
     tellAccount()
   })
@@ -197,12 +212,14 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     if (view.state === 'ready' && place) void bringConnectors(local, askOldSecret).catch((error: Error) => log('warn', `connectors of the older app: ${error.message}`))
     // Once: an engine that says again that it is ready, as after a switch of organization, keeps the tools it runs.
     if (view.state === 'ready') news.has('local') || news.start('local', local.core())
+    if (view.state === 'ready') localBots.poke()
     else if (view.state !== 'offline') news.stop('local')
   })
 
   markReady({
     context,
     news,
+    bots,
     open(server, port) {
       const ended = () => void open[server].delete(end)
       const end =
@@ -220,6 +237,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   markRestored()
   broadcast('auth.state', auth.state())
   void plans.settle().then(() => plans.bots.begin())
+  // A turn that runs when the app quits stays on disk: the next start goes on with it while its lease holds.
+  localBots.begin()
   await local.start()
 }
 
@@ -291,7 +310,10 @@ process.parentPort.on('message', ({ data, ports: [port] }) => {
     case 'attach':
       return port && attach(message.windowId, port)
     case 'woke':
-      return void ready.then(({ news }) => news.woke())
+      return void ready.then(({ news, bots }) => {
+        news.woke()
+        bots.woke()
+      })
     case 'at-work':
       return void ready.then(({ news }) => news.atWork()).catch(() => null).then((count) => toMain({ kind: 'at-work', count }))
     case 'stop-agents':

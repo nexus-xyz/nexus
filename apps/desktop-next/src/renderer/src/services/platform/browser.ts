@@ -171,6 +171,7 @@ export function browserPlatform(): Platform {
     'local.liveRuns': async () => (FAKE && (globalThis as { liveRuns?: Record<string, number> }).liveRuns) || {},
     'local.agents': async () => (FAKE ? [{ agent: 'claude', installed: true, version: '2.1.0' }] : []),
     'local.projectFolders': async () => ({}),
+    'local.botTurns': async () => null,
     'local.search': async ({ query }) => (FAKE ? (await import('./searchSample')).searchSample(query) : []),
     'local.desktopData': async () => (FAKE ? (await import('./desktopSample')).sample : NO_DATA),
     'local.history': async () => (FAKE ? (await import('./desktopSample')).conversations : []),
@@ -255,6 +256,11 @@ export function browserPlatform(): Platform {
     'app.takeResumable': () => null,
     'app.takeEarlierLook': () => null,
     'app.serverNotice': () => null,
+    // Only the desktop app's host watches the bots. Here the page reads each one itself (features/bots), and the made-up page does as the host.
+    'host.bots': () => {
+      if (FAKE) requestIdleCallback(() => void import('./botsSample').then((m) => m.botsSample(gateway, (news) => emit('host.bots', news))))
+      return null
+    },
     // Connecting one is ./plansPage.ts, and only the dev page does as if.
     'plans.state': () => plansNow(),
     'plans.readAgain': async () => {

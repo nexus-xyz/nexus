@@ -16,8 +16,8 @@ export interface PaysFor {
 
 export const planName = (agent: string) => agentOf(agent) === 'codex' ? 'ChatGPT plan' : agentOf(agent) === 'claude' ? 'Claude plan' : 'plan'
 
-/** Only Claude needs an open desktop app to deliver its login. */
-export const needsComputer = (bot: Pick<Bot, 'agent' | 'pays'>) => bot.pays === 'plan' && agentOf(bot.agent) === 'claude'
+/** Only Claude needs an open desktop app to deliver its login. A local bot's agent runs on that computer's own sign-in. */
+export const needsComputer = (bot: Pick<Bot, 'agent' | 'pays'> & Partial<Pick<Bot, 'runsOn'>>) => bot.runsOn !== 'local' && bot.pays === 'plan' && agentOf(bot.agent) === 'claude'
 
 type Billing = Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>
 export function paysFor(bot: Billing, org: string, plansAllowed: boolean | undefined, chatgpt: boolean): PaysFor | undefined {

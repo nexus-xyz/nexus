@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { readLinked, readProject, readSetup } from '@shared/rest/projects/calls'
-import { addPlan, canJoin, copiesOf, runSteps, secretNameOf, secretNameOk, setupPrompt, setupWords, type Step, stepsOf, recentFirst, suggestedName } from './words'
+import { addPlan, canJoin, namedIn, copiesOf, runSteps, secretNameOf, secretNameOk, setupPrompt, setupWords, type Step, stepsOf, recentFirst, suggestedName } from './words'
 
 test("a repository's key comes from GitHub's id, wherever the answer has it", () => {
   const read = readLinked({ repositories: [{ id: '77:9002', fullName: 'acme/web' }, { githubId: 5, fullName: 'acme/api' }, { id: 'odd', fullName: 'acme/none' }] })
@@ -109,4 +109,11 @@ test('takes its name from the first repository, whole where a project has the sh
   expect(suggestedName(repos[0], [])).toBe('api')
   expect(suggestedName(repos[0], [{ name: 'api' }])).toBe('acme/api')
   expect(suggestedName(undefined, [])).toBe('')
+})
+
+test('a setup script names a secret only as a whole variable', () => {
+  expect(namedIn('npm ci --token "$NPM_TOKEN"', 'NPM_TOKEN')).toBe(true)
+  expect(namedIn('echo ${SENTRY_DSN} > .env', 'SENTRY_DSN')).toBe(true)
+  expect(namedIn('echo $NPM_TOKEN_OLD', 'NPM_TOKEN')).toBe(false)
+  expect(namedIn('NPM_TOKEN is read by npm itself', 'NPM_TOKEN')).toBe(false)
 })
