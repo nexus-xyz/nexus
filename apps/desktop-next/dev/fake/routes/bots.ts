@@ -263,7 +263,7 @@ export default {
   'GET /v1/bots/:bot': (request) => theBot(read(request, 'GET /v1/bots/:bot'), request.params.bot),
   'PATCH /v1/bots/:bot': (request) => {
     const bot = mine(request, read(request, 'PATCH /v1/bots/:bot'))
-    const next = { ...bot, ...only(request.body, 'name', 'job', 'projects', 'audience', 'trust', ...CHOICE) }
+    const next = { ...bot, ...only(request.body, 'name', 'job', 'projects', 'audience', 'trust', 'runsOn', ...CHOICE) }
     if (next.ownerKind === 'company' && next.pays === 'plan') throw new Refused(400, 'company_bot_pays_budget', "A company bot can't use a personal plan.")
     fits(next)
     return Object.assign(bot, next)

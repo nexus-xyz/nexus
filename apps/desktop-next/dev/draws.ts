@@ -31,8 +31,11 @@ const VIEWS = 4
  * Until 2026-12-29 these were read off the build with names that counts draws, and were 355 and 610. On main at 0e14929c6 that
  * build was 354 and 610, and the shipped build 332 and 579. So 610 let about 579 ship, and the session limit of 590 lets 11 KB
  * more ship than that. The first load's 340 lets about 7 KB more ship than 355 did.
+ *
+ * 2027-01-02: 591 with a session open. Main was at 590, and the bots that wait on the person now show under "Needs input"
+ * on every screen. What hears the host loads when the page is idle, and the rows load when a bot waits.
  */
-const SIZES = { 'first load': 340, 'with a session open': 590 }
+const SIZES = { 'first load': 340, 'with a session open': 591 }
 
 /** Of a list of 1,000 sessions, in the page at one time. */
 const ROWS = 200

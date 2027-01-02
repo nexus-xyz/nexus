@@ -19,10 +19,13 @@
 //!   not know is still in the log: its history stays, and the task sends none of its events. A stored event that differs from the
 //!   machine's (`event_conflict`) never deletes the history: the task reads Gateway's numbers again and goes on.
 //! - When the organization turns `cloudHistory` off, Gateway stores nothing: the task asks again every 10 minutes.
+//!   Meanwhile a session Gateway owns (a bot's one conversation) still sends each event, as a marker with no content
+//!   ([`markers`]): Gateway runs its turns from them and stores none. Every other session sends nothing.
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
 mod lanes;
+pub(crate) mod markers;
 mod pins;
 mod shrink;
 
@@ -49,8 +52,8 @@ pub const TICK: Duration = Duration::from_secs(3);
 /// The first wait after a failed call; it doubles up to [`MOST_BACKOFF`].
 const FIRST_BACKOFF: Duration = Duration::from_secs(2);
 const MOST_BACKOFF: Duration = Duration::from_secs(5 * 60);
-/// How long the task waits while the organization's `cloudHistory` is off, or Gateway refuses the machine. Also how old
-/// Gateway's list gets before the task reads it again.
+/// How long the task waits before it asks again whether the organization's `cloudHistory` is still off, or after Gateway
+/// refused the machine. Also how old Gateway's list gets before the task reads it again.
 const RECHECK: Duration = Duration::from_secs(10 * 60);
 /// How long it waits once the person's stored history is at Gateway's cap.
 const FULL: Duration = Duration::from_secs(60 * 60);
@@ -64,7 +67,7 @@ const BATCH_BYTES: usize = 640 * 1024;
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 
 // What the task logs. Fixed texts: none carries a session's content.
-const OFF: &str = "nexus-host: cloud session history is off for this organization. Nothing is sent.";
+const OFF: &str = "nexus-host: cloud session history is off for this organization. Only a bot session's turn markers are sent, with no content.";
 const RETRYING: &str = "nexus-host: cloud session history could not reach Nexus Gateway. It retries.";
 const REFUSED: &str = "nexus-host: Nexus Gateway refused this machine's session history. It asks again later.";
 const AT_CAP: &str = "nexus-host: this person's cloud session history is full. Sending waits.";
@@ -278,7 +281,7 @@ fn batch<'a>(events: &[EventText], redactor: impl Fn(i64) -> &'a Redactor) -> Ve
 pub enum Outcome {
     /// Gateway has every thread's log, except threads that wait after their own failure.
     Done,
-    /// The organization's `cloudHistory` is off.
+    /// The organization's `cloudHistory` is off. Gateway has the markers of every session it owns ([`markers`]).
     Off,
     /// The marks were wrong (a thread deleted on Gateway, say): read them again now.
     Resync,
@@ -302,6 +305,12 @@ pub struct Pusher<L, R> {
     /// When the marks were read. After [`RECHECK`] they are read again: Gateway erases what it has when the
     /// organization turns its history off, and no answer says so while every thread is idle.
     marks_read: Option<Instant>,
+    /// When Gateway last said the history is off. Until [`RECHECK`] after it, the task does not ask again, and sends
+    /// only the markers of the sessions Gateway owns.
+    off_read: Option<Instant>,
+    /// Each Gateway-owned thread's last event whose marker Gateway took while the history is off. A restart sends them
+    /// again from the start: Gateway's cursor ignores what it already read.
+    unstored: HashMap<String, i64>,
     /// Each thread's wait after a call about it failed.
     lanes: lanes::Lanes,
     /// The redaction of each event sent and not yet acknowledged.
@@ -346,6 +355,8 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             agent_files: None,
             marks: None,
             marks_read: None,
+            off_read: None,
+            unstored: HashMap::new(),
             lanes: lanes::Lanes::default(),
             pins: pins::Pins::default(),
             stale: false,
@@ -360,13 +371,20 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             self.marks = None;
         }
         if self.marks.is_none() {
-            match self.remote.marks().await {
-                Ok(Some(marks)) => {
-                    self.marks = Some(marks);
-                    self.marks_read = Some(Instant::now());
+            if !self.off_read.is_some_and(|read| read.elapsed() < RECHECK) {
+                match self.remote.marks().await {
+                    Ok(Some(marks)) => {
+                        self.marks = Some(marks);
+                        self.marks_read = Some(Instant::now());
+                        self.off_read = None;
+                        self.unstored.clear();
+                    }
+                    Ok(None) => self.off_read = Some(Instant::now()),
+                    Err(error) => return failed(&error),
                 }
-                Ok(None) => return Outcome::Off,
-                Err(error) => return failed(&error),
+            }
+            if self.marks.is_none() {
+                return self.markers().await;
             }
         }
         let Ok(threads) = self.log.threads() else {
@@ -501,6 +519,7 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             }
             Ok(None) => {
                 self.marks = None;
+                self.off_read = Some(Instant::now());
                 Step::Stop(Outcome::Off)
             }
             Err(error) => match code(&error) {
@@ -521,6 +540,79 @@ impl<L: Log, R: Remote> Pusher<L, R> {
                 },
             },
         }
+    }
+
+    /// With the history off: sends the markers of each session Gateway owns ([`markers`]), one batch per thread in
+    /// turn, and nothing of any other session. `Off` when Gateway has them all.
+    async fn markers(&mut self) -> Outcome {
+        let Ok(threads) = self.log.threads() else {
+            return Outcome::Local;
+        };
+        self.unstored
+            .retain(|id, _| threads.iter().any(|thread| thread.id == *id));
+        let now = Instant::now();
+        let mut due: Vec<&LoggedThread> = threads
+            .iter()
+            .filter(|thread| {
+                thread.known
+                    && thread.gateway_owned
+                    && self.unstored.get(&thread.id).copied().unwrap_or(0) < thread.last_seq
+                    && self.lanes.due(&thread.id, now)
+            })
+            .collect();
+        while !due.is_empty() {
+            let mut more = Vec::new();
+            for thread in due {
+                match self.marker_step(thread).await {
+                    Step::More => more.push(thread),
+                    Step::Done | Step::Stale => {}
+                    Step::Thread(error) => self.wait_alone(&thread.id, &error),
+                    Step::Stop(outcome) => return outcome,
+                }
+            }
+            due = more;
+        }
+        Outcome::Off
+    }
+
+    /// Sends one batch of a Gateway-owned thread's markers after the last one Gateway took.
+    async fn marker_step(&mut self, thread: &LoggedThread) -> Step {
+        let after = self.unstored.get(&thread.id).copied().unwrap_or(0);
+        let Ok(events) = self.log.events_after(&thread.id, after, BATCH_EVENTS) else {
+            return Step::Stop(Outcome::Local);
+        };
+        let Some(through) = events.last().map(|event| event.seq) else {
+            return Step::Done;
+        };
+        let sent = events.iter().map(markers::wire).collect();
+        match self.remote.append(&thread.id, sent).await {
+            Ok(None) => {
+                self.unstored.insert(thread.id.clone(), through);
+                self.lanes.succeeded(&thread.id);
+                if through >= thread.last_seq {
+                    Step::Done
+                } else {
+                    Step::More
+                }
+            }
+            // The organization turned its history on: read Gateway's numbers now, and send the whole history.
+            Ok(Some(_)) => self.history_on(),
+            Err(error) => match code(&error) {
+                // Gateway keeps history again and lacks the events before this batch.
+                Some("seq_gap" | "event_conflict") => self.history_on(),
+                _ => match scope(&error) {
+                    Scope::Machine(outcome) => Step::Stop(outcome),
+                    Scope::Thread => Step::Thread(error),
+                },
+            },
+        }
+    }
+
+    /// A marker batch's answer says the history is on: the next round reads the marks at once.
+    fn history_on(&mut self) -> Step {
+        self.off_read = None;
+        self.unstored.clear();
+        Step::Stop(Outcome::Resync)
     }
 
     /// The thread waits on its own; the log says so once, until a call for it succeeds.
@@ -591,7 +683,12 @@ pub fn wait(outcome: Outcome, backoff: &mut Duration) -> Duration {
             TICK
         }
         Outcome::Resync => Duration::ZERO,
-        Outcome::Off | Outcome::Refused => RECHECK,
+        // Gateway is asked again only after [`RECHECK`], but a session Gateway owns sends its markers at once.
+        Outcome::Off => {
+            *backoff = FIRST_BACKOFF;
+            TICK
+        }
+        Outcome::Refused => RECHECK,
         Outcome::Full => FULL,
         Outcome::Failed | Outcome::Local => {
             let now = *backoff;

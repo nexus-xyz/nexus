@@ -33,7 +33,7 @@ export function readBot(answer: unknown): Bot | null {
     effort: words(b.effort),
     fast: bool(b.fast),
     pays: b.pays === undefined || b.pays === null ? undefined : oneOf(b.pays, 'plan', 'credits', 'api_key'),
-    runsOn: oneOf(b.runsOn, 'cloud', 'byoc'),
+    runsOn: oneOf(b.runsOn, 'cloud', 'byoc', 'local'),
     projects: strings(b.projects),
     audience: words(b.audience) === undefined ? undefined : oneOf(b.audience, 'projects', 'private'),
     trust: oneOf(b.trust, 'never', 'ask_first', 'replies', 'trusted'),
@@ -319,8 +319,8 @@ export default defineRest<'bots'>({
       throw error
     }
   },
-  'bots.create': async ({ owner, projects, ...bot }, rest) =>
-    had(readBot(await rest.post(BOTS, { ...bot, ownerKind: owner, runsOn: 'cloud', ...(projects.length ? { projects } : {}) }, { 'Idempotency-Key': crypto.randomUUID() }))),
+  'bots.create': async ({ owner, projects, runsOn = 'cloud', ...bot }, rest) =>
+    had(readBot(await rest.post(BOTS, { ...bot, ownerKind: owner, runsOn, ...(projects.length ? { projects } : {}) }, { 'Idempotency-Key': crypto.randomUUID() }))),
   'bots.change': async ({ bot, change }, rest) => had(readBot(await rest.patch(one(bot), change))),
   'bots.pause': async ({ bot, paused }, rest) => had(readBot(await rest.post(`${one(bot)}/${paused ? 'pause' : 'resume'}`, undefined, { 'Idempotency-Key': crypto.randomUUID() }))),
   'bots.run': async ({ bot, key }, rest) => void (await rest.post(`${one(bot)}/runs`, {}, { 'Idempotency-Key': key })),

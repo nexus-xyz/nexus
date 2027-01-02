@@ -1,3 +1,4 @@
+import { botKey } from '@shared/botNews'
 import type { DesktopState, OpenRequest, PrefsChange } from '@shared/contract'
 import type { NexusLink } from '@shared/links'
 import { call, on, platform } from '@/services/platform'
@@ -60,7 +61,9 @@ export function startDesktop() {
   void call('app.desktop.ready').then((waiting) => waiting.forEach(doRequest))
   let told: string | null | undefined
   const tell = () => {
-    const session = sessionOf(useNavigation.getState().route) ?? null
+    const { route } = useNavigation.getState()
+    // A bot's page stands where a session does: no notification tells of the bot while the person looks at it.
+    const session = sessionOf(route) ?? (route.name === 'bot' ? botKey(route.params.bot) : null)
     if (session !== told) void call('app.desktop.showing', { session: (told = session) })
   }
   tell()

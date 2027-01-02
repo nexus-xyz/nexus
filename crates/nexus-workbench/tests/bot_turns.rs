@@ -472,3 +472,23 @@ async fn a_session_gateway_does_not_own_is_unchanged() {
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// The log says which sessions Gateway owns, so the history task sends their turn markers while the organization
+/// keeps no history, and nothing of the others.
+#[tokio::test]
+async fn the_log_names_the_sessions_gateway_owns() {
+    let (s, workbench) = Setup::new("logged-owner");
+    let owned = s.owned(&workbench).await;
+    let mine = s.session(&workbench).await;
+    let store = Store::open_reading(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let threads = store.reader().logged_threads().unwrap_or_else(|e| panic!("{e}"));
+    let of = |id: &str| {
+        threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .map(|thread| thread.gateway_owned)
+    };
+    assert_eq!((of(&owned), of(&mine)), (Some(true), Some(false)));
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

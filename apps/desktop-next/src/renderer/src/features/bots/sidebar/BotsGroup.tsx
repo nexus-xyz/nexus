@@ -5,6 +5,7 @@ import type { Bot } from '@shared/rest/bots'
 import { navigate, useRoute } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { useNexusStatus } from '@/models/nexusState'
+import { useBotAttention } from '@/models/botAttention'
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { AnimatedList, Chevron, Collapse, ContextMenu, Icon, IconButton, ListRow, Menu, MenuContent, MenuTrigger, StatusMark } from '@/ui'
@@ -13,7 +14,7 @@ import { BotItems } from '../BotMenu'
 import { BotMark } from '../Facet'
 import { HeldRows, keepRows, useHeldRows } from '../Held'
 import { RenameBot } from '../RenameBot'
-import { type BotStatus, groupOf, loudest, STATUS_WORDS, statusOf } from '../rules/bots'
+import { type BotStatus, groupOf, loudest, rowStatus, STATUS_WORDS } from '../rules/bots'
 import { NexusRow } from './NexusRow'
 
 const COMPANY = <Icon icon={Building2} size={12} className="text-faint" />
@@ -28,9 +29,12 @@ export function BotsGroup({ on, nexus, chats, folded: [folded, fold], all: [all,
   const { shown, more, fresh, rows } = groupOf(data, all, nexus)
   // Only of the bots that show.
   const states = useQueries({ queries: shown.map(({ id }) => runsQuery(id)), combine: (found) => found.map(({ data }) => data) })
-  const status = shown.map((bot, at) => statusOf(bot, states[at], now()))
+  const watched = useBotAttention((s) => s.news?.bots)
+  const status = shown.map((bot, at) => rowStatus(bot, states[at], watched?.find(({ id }) => id === bot.id)?.status, now()))
+  // Also the bots past "All bots": one of them can wait on the person.
+  const unshown = on ? (watched ?? []).filter(({ id }) => !shown.some((bot) => bot.id === id)).map(({ status }) => status) : []
   const own = useNexusStatus()
-  const loud = folded ? loudest(nexus ? [own, ...status] : status) : 'idle'
+  const loud = folded ? loudest([...(nexus ? [own] : []), ...status, ...unshown]) : 'idle'
   const held = useHeldRows() ?? 1
   // What stands here now is the place that the next start holds.
   const settled = !!data || !on

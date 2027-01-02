@@ -34,7 +34,7 @@ export function wanted({ kind, session }: Moment, prefs: NotifyPrefs, now: numbe
   return hears(prefs, session.server, now) && prefs[kind] && (kind === 'needsYou' || !prefs.muted.includes(session.id))
 }
 
-const cut = (text: string, most: number) => {
+export const cut = (text: string, most: number) => {
   const chars = [...text.replace(/\s+/g, ' ').trim()]
   return chars.length > most ? `${chars.slice(0, most - 1).join('').trimEnd()}…` : chars.join('')
 }

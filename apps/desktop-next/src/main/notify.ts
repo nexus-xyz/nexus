@@ -1,5 +1,8 @@
 import { app, type BrowserWindow, nativeImage, Notification } from 'electron'
+import { botKey, type BotsNews, botsWaiting } from '@shared/botNews'
 import type { News, SessionNews } from '@shared/news'
+import { type BotMoment, BotMoments, botWanted, botWords } from './bot-rules'
+import { botNews, onBots } from './botNews'
 import { onNews, person, sessions } from './news'
 import { Moments } from './news-rules'
 import { tell as tellHost } from './host'
@@ -17,7 +20,7 @@ const moments = new Moments()
 const shown = new Map<string, { notification: Notification; prompt?: string }>()
 
 function hear(news: News) {
-  badge(news.sessions)
+  badge()
   for (const moment of moments.read(news, person(), Date.now())) tell(moment)
   // Answered here or somewhere else: its notification has nothing to ask any more.
   // The lists never hold the Browser's own question, so they cannot say it was answered: seen() closes that one.
@@ -59,6 +62,29 @@ function show(moment: Moment) {
 
 const BROWSER = 'browser'
 const LABELS = { allow: 'Allow once', open: 'Open', answer: 'Answer', review: 'Review', mute: 'Mute' }
+
+const botMoments = new BotMoments()
+function hearBots(news: BotsNews) {
+  badge()
+  for (const moment of botMoments.read(news, person())) showBot(moment)
+  // Answered here or somewhere else: its notification has nothing to ask any more.
+  for (const { id } of news.bots) {
+    const one = shown.get(botKey(id))
+    if (one?.prompt && !botMoments.waits(id, one.prompt)) one.notification.close()
+  }
+}
+function showBot(moment: BotMoment) {
+  const { id } = moment.bot
+  const key = botKey(id)
+  if (!botWanted(moment, prefs().notify, Date.now()) || lookingAt(key)) return
+  const path = `/bot/${encodeURIComponent(id)}`
+  const { title, body } = botWords(moment)
+  if (appWindows().some(inFront)) return tellFront({ kind: 'notice', title, description: body, path })
+  const open = () => ask({ kind: 'path', path })
+  const mute = () => setPrefs({ notify: { muted: [...new Set([...prefs().notify.muted, id])] } })
+  const waits = moment.kind === 'botNeedsYou'
+  if (!push(key, { title, body }, open, waits ? moment.ask.id : undefined, [waits ? { text: LABELS.open, run: open } : { text: LABELS.mute, run: mute }])) tellFront({ kind: 'notice', title, description: body, path })
+}
 
 function push(key: string, { title, body }: { title: string; body: string }, open: () => void, prompt?: string, actions: { text: string; run(): void }[] = []): boolean {
   if (!Notification.isSupported()) return false
@@ -132,9 +158,12 @@ export function readChannel(channel: string) {
 
 export const tryNotification = () => push('try', { title: 'Nexus', body: 'Nexus notifications look like this.' }, () => {})
 
+/** Sessions and bots that wait on the person. */
+export const waitingCount = (all: readonly SessionNews[], bots: BotsNews) => all.filter(({ waiting, archived }) => waiting > 0 && !archived).length + botsWaiting(bots).length
+
 let count = 0
-function badge(all: readonly SessionNews[]) {
-  const next = all.filter(({ waiting, archived }) => waiting > 0 && !archived).length
+function badge() {
+  const next = waitingCount(sessions(), botNews())
   if (next === count) return
   count = next
   if (process.platform === 'win32') overlay()
@@ -142,7 +171,7 @@ function badge(all: readonly SessionNews[]) {
 }
 /** Windows has no number: a dot on the taskbar button. */
 function overlay() {
-  const label = count > 0 ? `${count} ${count === 1 ? 'session needs' : 'sessions need'} input` : ''
+  const label = count > 0 ? `${count} ${count === 1 ? 'needs' : 'need'} input` : ''
   for (const win of appWindows()) win.setOverlayIcon(count > 0 ? dot() : null, label)
 }
 const dot = () => {
@@ -159,6 +188,7 @@ const dot = () => {
 
 export function startNotify() {
   onNews(hear)
+  onBots(hearBots)
   app.on('browser-window-created', () => process.platform === 'win32' && count > 0 && setImmediate(overlay))
   // A click is heard only while the app runs: what stayed behind would answer nothing.
   app.on('will-quit', dropNotices)
