@@ -90,6 +90,10 @@ export interface DesktopApi {
   'app.desktop.ready': { params: void; result: OpenRequest[] }
   /** How many files of this window hold unsaved text, and whether this computer keeps it. */
   'app.desktop.unsaved': { params: { count: number; kept: boolean }; result: void }
+  /** Whether a note of this page is not on disk yet. Sent when it changes. */
+  'app.desktop.waiting': { params: { waiting: boolean }; result: void }
+  /** After `app.desktop.saving` with the same id: the page has saved, and `failed` files are not on disk. */
+  'app.desktop.saved': { params: { id: number; failed: number }; result: void }
   /** After `app.desktop.stopping`: this window's messages are with the engine, or wait for the person. */
   'app.desktop.held': { params: void; result: void }
   /** The session on this window's screen: no notification tells of it while the person looks at it. */
@@ -122,4 +126,6 @@ export interface DesktopEvents {
   'app.desktop.open': OpenRequest
   /** The app quits and stops this computer's agents. The page answers with `app.desktop.held`. */
   'app.desktop.stopping': void
+  /** The page is about to go: it saves what waits, then answers with `app.desktop.saved`. */
+  'app.desktop.saving': { id: number }
 }

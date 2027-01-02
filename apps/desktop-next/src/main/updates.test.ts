@@ -39,7 +39,7 @@ vi.mock('./security', () => ({ surfaceFor: vi.fn(), openOutside: vi.fn() }))
 vi.mock('./signature', () => ({ notSigned: () => Promise.resolve(null), keyOf: () => true }))
 vi.mock('./prefs', () => ({ onPrefs: vi.fn(), prefs: () => ({ keepAgents: now.keepAgents, updates: { automatic: false, channel: 'beta' } }) }))
 vi.mock('./news', () => ({ countAtWork: () => Promise.resolve({ count: 1, sure: true }), localAtWork: () => [{ id: 's', title: 'Fix it', project: 'web' }], stopAgents: () => Promise.resolve() }))
-vi.mock('./windows', () => ({ frontWindow: () => null, hideWindow: vi.fn(), holdMessages: () => Promise.resolve(), letWindowsClose: vi.fn(), unsavedNow: () => ({ count: 0, kept: 0 }), unsavedQuestion: vi.fn() }))
+vi.mock('./windows', () => ({ frontWindow: () => null, hideWindow: vi.fn(), holdMessages: () => Promise.resolve(), letWindowsClose: vi.fn(), savePages: () => Promise.resolve(0), unsavedNow: () => ({ count: 0, kept: 0 }), unsavedQuestion: vi.fn() }))
 
 beforeEach(() => {
   rmSync(left, { force: true })

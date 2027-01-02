@@ -4,7 +4,7 @@ import { log } from './log'
 import { countAtWork, stopAgents } from './news'
 import { prefs } from './prefs'
 import { surfaceFor } from './security'
-import { frontWindow, hideWindow, holdMessages, letWindowsClose, unsavedNow, unsavedQuestion } from './windows'
+import { frontWindow, hideWindow, holdMessages, letWindowsClose, savePages, unsavedNow, unsavedQuestion } from './windows'
 
 // The engine is a program of its own: it and its agents outlive the app. So quitting asks what should happen with
 // agents that work, unless the person chose once in the settings.
@@ -84,6 +84,9 @@ export async function quit(then?: (stopped: boolean) => void): Promise<boolean> 
     }
     const choice = await mayQuit(countAtWork, prefs().keepAgents, (count) => ask(count, !!then))
     if (choice === 'cancel') return false
+    // Only now: the person could still make a note while the question above was open.
+    const failed = await savePages()
+    if (failed && (await box(unsavedQuestion(failed, false, then ? 'Restart' : 'Quit'))) !== 0) return false
     stopped = choice === 'stop'
     if (stopped) await stopBehind(BrowserWindow.getAllWindows(), () => holdMessages().then(stopAgents))
   } finally {
@@ -108,7 +111,8 @@ async function closeLate() {
 
 export function startQuit() {
   // The computer shuts down: a question would only be in the way.
-  const now = () => (agreed = true)
+  // The pages are asked to save, and nothing waits for them.
+  const now = () => ((agreed = true), void savePages())
   powerMonitor.on('shutdown', now)
   app.on('browser-window-created', (_event, win) => process.platform === 'win32' && win.on('session-end', now))
   app.on('before-quit', (event) => {

@@ -16,7 +16,9 @@ import { NO_PAGE, textAcross } from './read/text'
 const disk = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), warn: vi.fn(), marks: null as Uint8Array | null, kept: undefined as unknown, answer: { notes: [] as unknown[], carried: false }, imports: { imported: [] as string[], notNow: false } }))
 vi.mock('@/models/notices', () => ({ notify: disk.warn }))
 vi.mock('@/services/platform', () => ({
+  platform: () => ({ has: { desktop: true } }),
   call: async (method: string, params: { notes: unknown; bytes: Uint8Array }) => {
+    if (method === 'app.desktop.waiting') return
     if (method === 'app.pdf.cacheGet') return disk.marks
     if (method === 'app.pdf.cachePut') return void (disk.marks = params.bytes)
     if (method === 'app.pdf.notes') return disk.read() ?? disk.answer
