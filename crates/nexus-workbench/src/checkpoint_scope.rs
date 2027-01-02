@@ -5,6 +5,7 @@
 //! The rules are the same for every checkpoint, so a revert compares like with like:
 //! - A folder with a `CACHEDIR.TAG` (cargo's target folders, many tools' caches) stays out, whole.
 //! - A file over [`MAX_FILE`] stays out.
+//! - A repository inside that has no commit stays out, whole: `git add` refuses it, and then adds nothing at all.
 //! - More than [`MAX_ENTRIES`] untracked entries, or more than [`MAX_BYTES`] to add, fails the checkpoint: a partial
 //!   one would depend on the order the files were found in.
 //!
@@ -86,9 +87,12 @@ pub(crate) fn untracked(
                 continue;
             };
             let path = dir.join(folder);
-            // A repository inside is one entry (a gitlink), as `git add` takes it.
+            // A repository inside is one entry (a gitlink), as `git add` takes it. A gitlink names a commit.
             if path.join(".git").exists() {
-                scope.add.push(folder.to_string());
+                match crate::git::git(&path, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+                    Ok(_) => scope.add.push(folder.to_string()),
+                    Err(_) => scope.skipped.push(entry),
+                }
                 continue;
             }
             if is_cache_dir(&path) {
@@ -224,12 +228,26 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_inside_is_one_entry() {
+    fn a_repository_inside_is_one_entry_and_stays_out_until_it_has_a_commit() {
         let root = folder("nested");
-        write(&root.join("sub/.git"), b"gitdir: elsewhere\n");
-        write(&root.join("sub/file.txt"), b"x");
-        let scope = untracked(&root, "sub/\0", &mut |_| Ok(Vec::new()), later()).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(scope.add, ["sub"]);
+        let inside = root.join("sub");
+        write(&inside.join("file.txt"), b"x");
+        let git = |args: &[&str]| crate::git::git(&inside, args).unwrap_or_else(|e| panic!("{e}"));
+        let scope = || untracked(&root, "sub/\0", &mut |_| Ok(Vec::new()), later()).unwrap_or_else(|e| panic!("{e}"));
+        git(&["init", "--quiet"]);
+        assert_eq!((scope().add, scope().skipped), (Vec::new(), vec!["sub/".to_string()]));
+        git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "first",
+        ]);
+        assert_eq!((scope().add, scope().skipped), (vec!["sub".to_string()], Vec::new()));
         let _ = std::fs::remove_dir_all(root);
     }
 

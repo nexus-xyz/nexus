@@ -3531,6 +3531,23 @@ esac"#
     }
 
     #[test]
+    fn checkpoints_the_files_beside_a_repository_that_has_no_commit() {
+        let root = std::env::temp_dir().join(format!("nexus-workbench-cp-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let inside = root.join("inside");
+        std::fs::create_dir_all(&inside).unwrap_or_else(|e| panic!("{e}"));
+        let run = |args: &[&str]| git(&root, args).unwrap_or_else(|e| panic!("{e}"));
+        run(&["init", "--quiet", "--initial-branch", "main"]);
+        git(&inside, &["init", "--quiet"]).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(inside.join("a.txt"), "a\n").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("beside.txt"), "b\n").unwrap_or_else(|e| panic!("{e}"));
+        let taken = "refs/nexus/checkpoints/t_3/00000001";
+        checkpoint(&root, taken).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(run(&["ls-tree", "-r", "--name-only", taken]), "beside.txt");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn checkpoints_files_hidden_with_assume_unchanged_or_skip_worktree() {
         let root = std::env::temp_dir().join(format!("nexus-workbench-cp-hidden-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
