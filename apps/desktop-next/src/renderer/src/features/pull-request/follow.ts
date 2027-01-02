@@ -43,7 +43,6 @@ export function covers(session: string, { on, sessions } = useFollowed.getState(
   const at = state?.watching && state.readAt ? Date.parse(state.readAt) : asked.get(`person ${session}`)?.at
   return at !== undefined && Date.now() - at < SILENT
 }
-export const useCovers = (session: string) => useFollowed((followed) => covers(session, followed))
 /** What the engine last told of the session's pull requests. */
 export const useTold = (session: string) => useFollowed(({ sessions }) => sessions[session]?.pullRequests)
 /** All of it: which one to show, when it was read, and why the last read failed. */
